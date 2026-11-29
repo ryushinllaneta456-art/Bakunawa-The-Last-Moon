@@ -1,0 +1,837 @@
+import pygame
+import settings
+from src.boss import (
+    BatibatBoss,
+    Boss,
+    BungisngisBoss,
+    MinokawaBoss,
+    TikbalangBoss,
+)
+from src.enemies import Kapre, Tikbalang
+from src.items import HeartShard, MoonShard
+from src.levels import LEVELS, ExitGate, LevelManager
+from src.maze import Maze
+from src.player import Player
+from src.projectiles import MoonBlast
+from src.ui import HUD
+
+
+class Game:
+    LOCKED_MESSAGE = "Defeat all {required} enemies to unlock the exit."
+    UNLOCKED_MESSAGE = "All enemies defeated! The exit is unlocked."
+    BOSS_MESSAGE = "{name} awakens!"
+    BOSS_DEFEATED_MESSAGE = "{name} is defeated! The exit is unlocked."
+    BOSS_LOCKED_MESSAGE = "Defeat the {name} to unlock the exit."
+    HEART_SHARD_MESSAGE = "Heart Shard! Maximum health increased."
+    LEVEL_UP_MESSAGE = "Level Up! HERO LV {level}"
+    UPGRADE_MENU_KEY = pygame.K_u
+    UPGRADE_KEYS = {
+        pygame.K_1: "combat",
+        pygame.K_2: "survival",
+        pygame.K_3: "lunar_mastery",
+        pygame.K_4: "agility",
+    }
+    UPGRADE_PURCHASE_MESSAGE = "{name} upgraded to rank {rank}!"
+    UPGRADE_MAX_MESSAGE = "{name} is already at maximum rank."
+    UPGRADE_NO_POINTS_MESSAGE = "Not enough Upgrade Points."
+    UPGRADE_INVALID_MESSAGE = "Invalid upgrade."
+    BOSS_TYPES = {
+        "tikbalang": TikbalangBoss,
+        "bungisngis": BungisngisBoss,
+        "batibat": BatibatBoss,
+        "minokawa": MinokawaBoss,
+    }
+    RESTART_KEY = pygame.K_r
+    CONTINUE_KEY = pygame.K_RETURN
+    ATTACK_KEY = pygame.K_j
+    MOON_BLAST_COOLDOWN = 0.25
+    NEXT_PHASE_KEY = pygame.K_q
+    LUNAR_SHIFT_KEY = pygame.K_SPACE
+    LUNAR_SHIFT_DURATION = settings.BASE_LUNAR_SHIFT_DURATION
+    LUNAR_SHIFT_COOLDOWN = settings.BASE_LUNAR_SHIFT_COOLDOWN
+    LUNAR_PHASES = (
+        "New Moon",
+        "Crescent Moon",
+        "Half Moon",
+        "Full Moon",
+    )
+    # Legacy Phase 5 defaults, retained for compatibility. Phase 9 loads
+    # encounter data from each LevelConfig instead.
+    ENEMY_SPAWNS = [
+        (Tikbalang, (4, 6)),
+        (Kapre, (27, 13)),
+    ]
+    KAPRE_PATROL_TILES = [
+        (27, 13),
+        (24, 13),
+        (24, 15),
+        (29, 15),
+        (29, 13),
+    ]
+    ALLOWED_ENEMY_STATS = frozenset({
+        "radius",
+        "speed",
+        "health",
+        "detection_radius",
+        "contact_damage",
+        "attack_radius",
+        "attack_cooldown",
+    })
+
+    def __init__(self):
+        pygame.init()
+
+        self.screen = pygame.display.set_mode(
+            (settings.SCREEN_WIDTH, settings.SCREEN_HEIGHT)
+        )
+        pygame.display.set_caption("Bakunawa: The Last Moon")
+
+        self.clock = pygame.time.Clock()
+        self.upgrade_menu_open = False
+        self.player = Player()
+        self.hud = HUD()
+        self.level_manager = LevelManager(LEVELS)
+        self._load_level()
+
+    def _start_tile(self):
+        return self.maze.start_tile
+
+    @classmethod
+    def _unpack_enemy_spawn(cls, entry):
+        if len(entry) == 2:
+            enemy_class, spawn = entry
+            stats = {}
+        elif len(entry) == 3:
+            enemy_class, spawn, stats = entry
+        else:
+            raise ValueError(f"Invalid enemy spawn entry: {entry!r}")
+
+        if stats is None:
+            stats = {}
+        if not isinstance(stats, dict):
+            raise ValueError(f"Invalid enemy stat overrides: {stats!r}")
+        unknown = set(stats) - cls.ALLOWED_ENEMY_STATS
+        if unknown:
+            raise ValueError(
+                f"Unsupported enemy stat override(s): {sorted(unknown)}"
+            )
+        return enemy_class, tuple(spawn), dict(stats)
+
+    def _validate_level_config(self, config):
+        start = self.maze.start_tile
+        reachable = self.maze.reachable_tiles(start)
+        occupied = {}
+
+        def claim(tile, label):
+            tile = tuple(tile)
+            if not self.maze.is_walkable(*tile):
+                raise ValueError(f"{label} tile {tile} is not walkable.")
+            if tile not in reachable:
+                raise ValueError(
+                    f"{label} tile {tile} is unreachable from the start."
+                )
+            if tile == start:
+                raise ValueError(
+                    f"{label} cannot overlap the player's start tile."
+                )
+            if tile in occupied:
+                raise ValueError(
+                    f"{label} overlaps {occupied[tile]} at {tile}."
+                )
+            occupied[tile] = label
+
+        for tile in config.shard_tiles:
+            claim(tile, "Moon Shard")
+        for tile in config.heart_shard_tiles:
+            claim(tile, "Heart Shard")
+        claim(config.exit_tile, "Exit Gate")
+        for entry in config.enemy_spawns:
+            enemy_class, spawn, _ = self._unpack_enemy_spawn(entry)
+            claim(spawn, enemy_class.__name__)
+        if config.boss_spawn is not None:
+            claim(config.boss_spawn, config.boss_name or "Boss")
+
+        for tile in config.kapre_patrol_tiles:
+            tile = tuple(tile)
+            if not self.maze.is_walkable(*tile):
+                raise ValueError(f"Patrol tile {tile} is not walkable.")
+            if tile not in reachable:
+                raise ValueError(
+                    f"Patrol tile {tile} is unreachable from the start."
+                )
+
+    def _load_level(self, config=None, show_notice=True, health_snapshot=None,
+                    progress_snapshot=None):
+        self.boss = None
+        self.boss_active = False
+        self.boss_defeated = False
+        if config is None:
+            config = self.level_manager.current
+        self.current_level = config
+
+        self.maze = Maze(
+            rows=config.rows,
+            wall_color=config.wall_color,
+            floor_color=config.floor_color,
+        )
+        self._validate_level_config(config)
+
+        if health_snapshot is not None:
+            max_health = max(1, health_snapshot[1])
+            self.player.max_health = max_health
+            self.player.health = max(
+                0, min(health_snapshot[0], max_health)
+            )
+        self.player.health = max(
+            0, min(self.player.health, self.player.max_health)
+        )
+        self.player.invulnerable_timer = 0.0
+        self.player.reset_damage_accumulation()
+        if progress_snapshot is not None:
+            self.player.restore_progression(progress_snapshot)
+        self.level_start_progress = self.player.progression_snapshot()
+        self.level_start_health = self.player.health
+        self.level_start_max_health = self.player.max_health
+
+        self.player.position = pygame.Vector2(
+            settings.SCREEN_WIDTH / 2,
+            settings.SCREEN_HEIGHT / 2,
+        )
+        self.player.direction = pygame.Vector2(0, 0)
+        self.player.last_direction = pygame.Vector2(
+            self.player.DEFAULT_FACING
+        )
+
+        self.shards = self._create_shards(config)
+        self.total_shards = len(self.shards)
+        self.required_shards = config.required_shards
+        self.heart_shards = self._create_heart_shards(config)
+        self.collected_shards = 0
+        self.exit_gate = self._create_exit(config)
+        self.enemies = self._create_enemies(config)
+        self.boss = self._create_boss(config)
+        self.boss_active = False
+        self.boss_defeated = False
+        self.total_enemies = len(self.enemies)
+        self._refresh_enemy_counts()
+        self._unlock_gate_if_clear(show_message=False)
+        self.projectiles = []
+        self.attack_cooldown = 0.0
+        self.selected_lunar_phase = 0
+        self.active_lunar_phase = None
+        self.lunar_timer = 0.0
+        self.lunar_cooldown = 0.0
+        self.upgrade_menu_open = False
+        self.player.reset_lunar_shift()
+        self.player.clear_sleep()
+
+        self.level_complete = False
+        self.game_complete = False
+        self.game_over = False
+        if show_notice:
+            self._show_message(config.notice, 2.5)
+        else:
+            self.message = None
+            self.message_timer = 0.0
+
+    def _create_shards(self, config):
+        tile = self.maze.tile_size
+        start = self._start_tile()
+        shards = []
+        seen = set()
+
+        for col, row in config.shard_tiles:
+            if not self.maze.is_walkable(col, row):
+                raise ValueError(f"Shard tile ({col}, {row}) is not walkable.")
+            if (col, row) == start:
+                raise ValueError("A shard cannot overlap the player's start tile.")
+            if (col, row) == tuple(config.exit_tile):
+                raise ValueError("A shard cannot overlap the exit.")
+            if (col, row) in seen:
+                raise ValueError(f"Duplicate shard tile ({col}, {row}).")
+            seen.add((col, row))
+            shards.append(MoonShard(col * tile + tile / 2, row * tile + tile / 2))
+
+        return shards
+
+    def _create_heart_shards(self, config):
+        tile = self.maze.tile_size
+        start = self._start_tile()
+        shard_tiles = {tuple(item) for item in config.shard_tiles}
+        exit_tile = tuple(config.exit_tile)
+        heart_shards = []
+        seen = set()
+
+        for col, row in config.heart_shard_tiles:
+            position = (col, row)
+            if not self.maze.is_walkable(col, row):
+                raise ValueError(
+                    f"Heart Shard tile {position} is not walkable."
+                )
+            if position == start:
+                raise ValueError(
+                    "A Heart Shard cannot overlap the player's start tile."
+                )
+            if position == exit_tile:
+                raise ValueError("A Heart Shard cannot overlap the exit.")
+            if position in shard_tiles:
+                raise ValueError(
+                    f"Heart Shard overlaps a Moon Shard at {position}."
+                )
+            if position in seen:
+                raise ValueError(f"Duplicate Heart Shard tile {position}.")
+            seen.add(position)
+            heart_shards.append(
+                HeartShard(col * tile + tile / 2, row * tile + tile / 2)
+            )
+
+        return heart_shards
+
+    def _create_exit(self, config):
+        tile = self.maze.tile_size
+        col, row = config.exit_tile
+
+        if not self.maze.is_walkable(col, row):
+            raise ValueError(f"Exit tile ({col}, {row}) is not walkable.")
+        if (col, row) == self._start_tile():
+            raise ValueError("The exit cannot overlap the player's start tile.")
+        if (col, row) in config.shard_tiles:
+            raise ValueError("The exit cannot overlap a Moon Shard.")
+        if (col, row) in config.heart_shard_tiles:
+            raise ValueError("The exit cannot overlap a Heart Shard.")
+
+        return ExitGate(col * tile + tile / 2, row * tile + tile / 2, tile)
+
+    def _create_enemies(self, config):
+        tile = self.maze.tile_size
+        start = self._start_tile()
+        used = set()
+        enemies = []
+
+        for entry in config.enemy_spawns:
+            enemy_class, spawn, stats = self._unpack_enemy_spawn(entry)
+            col, row = spawn
+            if not self.maze.is_walkable(col, row):
+                raise ValueError(f"Enemy tile ({col}, {row}) is not walkable.")
+            if spawn == start:
+                raise ValueError("An enemy cannot overlap the player's start tile.")
+            if spawn in config.shard_tiles:
+                raise ValueError("An enemy cannot overlap a Moon Shard.")
+            if spawn in config.heart_shard_tiles:
+                raise ValueError("An enemy cannot overlap a Heart Shard.")
+            if spawn == tuple(config.exit_tile):
+                raise ValueError("An enemy cannot overlap the exit.")
+            if spawn in used:
+                raise ValueError(f"Duplicate enemy tile ({col}, {row}).")
+            used.add(spawn)
+            x = col * tile + tile / 2
+            y = row * tile + tile / 2
+
+            options = dict(stats)
+            if enemy_class is Kapre:
+                patrol_points = []
+                for patrol_col, patrol_row in config.kapre_patrol_tiles:
+                    if not self.maze.is_walkable(patrol_col, patrol_row):
+                        raise ValueError(
+                            f"Kapre patrol tile ({patrol_col}, {patrol_row}) "
+                            "is not walkable."
+                        )
+                    patrol_points.append(pygame.Vector2(
+                        patrol_col * tile + tile / 2,
+                        patrol_row * tile + tile / 2,
+                    ))
+                options.setdefault("patrol_points", patrol_points)
+            enemies.append(enemy_class(x, y, **options))
+
+        return enemies
+
+    def _create_boss(self, config):
+        if config.boss_spawn is None:
+            return None
+        tile = self.maze.tile_size
+        col, row = config.boss_spawn
+        if not self.maze.is_walkable(col, row):
+            raise ValueError(f"Boss tile ({col}, {row}) is not walkable.")
+        if config.boss_spawn == self._start_tile():
+            raise ValueError("The boss cannot overlap the player's start tile.")
+        if config.boss_spawn in config.shard_tiles:
+            raise ValueError("The boss cannot overlap a Moon Shard.")
+        if config.boss_spawn in config.heart_shard_tiles:
+            raise ValueError("The boss cannot overlap a Heart Shard.")
+        if config.boss_spawn == tuple(config.exit_tile):
+            raise ValueError("The boss cannot overlap the exit.")
+        boss_type = getattr(config, "boss_type", "") or "tikbalang"
+        boss_class = self.BOSS_TYPES.get(boss_type, TikbalangBoss)
+        name = config.boss_name or boss_class.BOSS_NAME
+        return boss_class(
+            col * tile + tile / 2,
+            row * tile + tile / 2,
+            name=name,
+        )
+
+    def _damage_enemy(self, enemy, amount):
+        was_alive = enemy.is_alive
+        applied = enemy.take_damage(amount)
+        if applied and was_alive and not enemy.is_alive and not enemy.rewarded:
+            enemy.rewarded = True
+            if enemy is self.boss and not self.boss_defeated:
+                self.boss_defeated = True
+                self.boss_active = False
+            self._unlock_gate_if_clear()
+        return applied
+
+    def _remaining_enemy_count(self):
+        return sum(1 for enemy in self.enemies if enemy.is_alive)
+
+    def _refresh_enemy_counts(self):
+        self.enemies_remaining = self._remaining_enemy_count()
+        return self.enemies_remaining
+
+    def _boss_pending(self):
+        return (
+            self.boss is not None
+            and self.boss.is_alive
+            and not self.boss_defeated
+        )
+
+    def _combatants(self):
+        combatants = [enemy for enemy in self.enemies if enemy.is_alive]
+        if self.boss is not None and self.boss.is_engaged:
+            combatants.append(self.boss)
+        return combatants
+
+    def _activate_boss_if_ready(self, show_message=True):
+        self._refresh_enemy_counts()
+        if (self.boss is None or self.enemies_remaining != 0
+                or self.boss_active or self.boss_defeated
+                or not self.boss.is_alive):
+            return False
+        if not self.boss.activate():
+            return False
+        self.boss_active = True
+        if show_message:
+            self._show_message(
+                self.BOSS_MESSAGE.format(name=self.boss.name),
+                2.5,
+            )
+        return True
+
+    def _unlock_gate_if_clear(self, show_message=True):
+        self._refresh_enemy_counts()
+        self._activate_boss_if_ready(show_message=show_message)
+        if (self.enemies_remaining != 0 or self._boss_pending()
+                or self.exit_gate.unlocked):
+            return
+        self.exit_gate.unlock()
+        if show_message:
+            if self.boss is not None and self.boss_defeated:
+                self._show_message(
+                    self.BOSS_DEFEATED_MESSAGE.format(name=self.boss.name),
+                    2.5,
+                )
+            else:
+                self._show_message(self.UNLOCKED_MESSAGE, 2.5)
+
+    def _award_xp(self, amount):
+        levels_gained = self.player.award_xp(amount)
+        if levels_gained > 0:
+            self._show_message(
+                self.LEVEL_UP_MESSAGE.format(level=self.player.level),
+                2.0,
+            )
+        return levels_gained
+
+    def _toggle_upgrade_menu(self):
+        if self.game_over or self.level_complete or self.game_complete:
+            return False
+        self.upgrade_menu_open = not self.upgrade_menu_open
+        return True
+
+    def _purchase_upgrade(self, category):
+        name = settings.UPGRADE_LABELS.get(category)
+        if name is None:
+            self._show_message(self.UPGRADE_INVALID_MESSAGE, 1.5)
+            return False
+        if self.player.upgrade_points < settings.UPGRADE_COST:
+            self._show_message(self.UPGRADE_NO_POINTS_MESSAGE, 1.5)
+            return False
+        if self.player.upgrade_ranks[category] >= settings.MAX_UPGRADE_RANK:
+            self._show_message(
+                self.UPGRADE_MAX_MESSAGE.format(name=name),
+                1.5,
+            )
+            return False
+        if not self.player.purchase_upgrade(category):
+            self._show_message(self.UPGRADE_INVALID_MESSAGE, 1.5)
+            return False
+        self._show_message(
+            self.UPGRADE_PURCHASE_MESSAGE.format(
+                name=name,
+                rank=self.player.upgrade_ranks[category],
+            ),
+            1.5,
+        )
+        return True
+
+    def _show_message(self, text, duration):
+        self.message = text
+        self.message_timer = duration
+
+    def _locked_message(self):
+        if (self.boss is not None and not self.boss_defeated
+                and self.enemies_remaining == 0):
+            return self.BOSS_LOCKED_MESSAGE.format(name=self.boss.name)
+        return self.LOCKED_MESSAGE.format(required=self.total_enemies)
+
+    def _gameplay_blocked(self):
+        return (
+            self.game_over
+            or self.level_complete
+            or self.game_complete
+            or self.upgrade_menu_open
+        )
+
+    def _restart_level(self):
+        self.boss = None
+        self.boss_active = False
+        self.boss_defeated = False
+        self._load_level(
+            config=self.level_manager.current,
+            show_notice=False,
+            health_snapshot=(
+                self.level_start_health,
+                self.level_start_max_health,
+            ),
+            progress_snapshot=self.level_start_progress,
+        )
+
+    def _advance_level(self):
+        if not self.level_complete or self.game_over or self.game_complete:
+            return False
+
+        if not self.level_manager.advance():
+            self.game_complete = True
+            self.level_complete = False
+            return False
+
+        self.boss = None
+        self.boss_active = False
+        self.boss_defeated = False
+        self._load_level(self.level_manager.current, show_notice=True)
+        return True
+
+    def _start_new_game(self):
+        self.level_manager.reset()
+        self.player.reset_for_new_game()
+        self.boss = None
+        self.boss_active = False
+        self.boss_defeated = False
+        self._load_level(self.level_manager.current, show_notice=True)
+
+    def _cycle_lunar_phase(self):
+        self.selected_lunar_phase = (
+            self.selected_lunar_phase + 1
+        ) % len(self.LUNAR_PHASES)
+
+    def _activate_lunar_shift(self):
+        if (self._gameplay_blocked()
+                or self.active_lunar_phase is not None
+                or self.lunar_cooldown > 0):
+            return False
+
+        phase = self.LUNAR_PHASES[self.selected_lunar_phase]
+        self.active_lunar_phase = phase
+        self.lunar_timer = self.player.lunar_shift_duration
+        self.lunar_cooldown = self.player.lunar_shift_cooldown
+
+        if phase == "New Moon":
+            self.player.is_lunar_invisible = True
+        elif phase == "Crescent Moon":
+            self.player.speed_multiplier = self.player.LUNAR_SPEED_MULTIPLIER
+        elif phase == "Half Moon":
+            self.player.is_shielded = True
+
+        return True
+
+    def _clear_lunar_effects(self):
+        self.player.reset_lunar_shift()
+        self.active_lunar_phase = None
+        self.lunar_timer = 0.0
+
+    def _update_lunar_shift(self, dt):
+        if self._gameplay_blocked():
+            return
+
+        if self.lunar_cooldown > 0:
+            self.lunar_cooldown = max(0.0, self.lunar_cooldown - dt)
+            if self.lunar_cooldown < 1e-9:
+                self.lunar_cooldown = 0.0
+
+        if self.active_lunar_phase is not None:
+            self.lunar_timer = max(0.0, self.lunar_timer - dt)
+            if self.lunar_timer < 1e-9:
+                self.lunar_timer = 0.0
+            if self.lunar_timer == 0.0:
+                self._clear_lunar_effects()
+
+    def damage_player(self, amount=1):
+        if self._gameplay_blocked():
+            return False
+        applied = self.player.take_damage(amount)
+        if applied:
+            self._check_game_over()
+        return applied
+
+    def _check_game_over(self):
+        if self.player.health <= 0 and not self.game_over:
+            self.game_over = True
+            self.message = None
+            self.message_timer = 0.0
+
+    def _check_enemy_contact(self):
+        if (self._gameplay_blocked()
+                or self.player.health <= 0):
+            return False
+
+        for enemy in self._combatants():
+            if isinstance(enemy, Boss):
+                hit = enemy.hits_player(self.player)
+            else:
+                dx = self.player.position.x - enemy.position.x
+                dy = self.player.position.y - enemy.position.y
+                attack_bonus = (
+                    0.0 if enemy.attack_radius is None
+                    else max(0.0, enemy.attack_radius)
+                )
+                reach = self.player.radius + enemy.radius + attack_bonus
+                hit = dx * dx + dy * dy <= reach * reach
+            if hit:
+                return self.damage_player(enemy.current_contact_damage)
+
+        return False
+
+    def _fire_moon_blast(self):
+        if self._gameplay_blocked() or self.attack_cooldown > 0:
+            return False
+
+        direction = self.player.last_direction
+        if direction.length_squared() == 0:
+            direction = pygame.Vector2(self.player.DEFAULT_FACING)
+        else:
+            direction = direction.copy()
+
+        spawn_distance = self.player.radius + MoonBlast.RADIUS + 2
+        spawn = self.player.position + direction * spawn_distance
+        self.projectiles.append(MoonBlast(
+            spawn.x,
+            spawn.y,
+            direction,
+            damage=self.player.moon_blast_damage,
+        ))
+        self.attack_cooldown = self.MOON_BLAST_COOLDOWN
+        return True
+
+    def _update_projectiles(self, dt):
+        if self._gameplay_blocked():
+            return
+
+        self.attack_cooldown = max(0.0, self.attack_cooldown - dt)
+        for projectile in self.projectiles:
+            projectile.update(dt, self.maze)
+            if not projectile.active:
+                continue
+
+            for enemy in self._combatants():
+                if projectile.hits(enemy):
+                    self._damage_enemy(enemy, projectile.damage)
+                    projectile.active = False
+                    break
+
+        self.projectiles = [
+            projectile for projectile in self.projectiles
+            if projectile.active
+        ]
+
+    def _update_combatants(self, dt, detection_target):
+        if self.active_lunar_phase == "Full Moon":
+            return
+        for enemy in self.enemies:
+            if enemy.is_alive:
+                enemy.update(dt, self.maze, detection_target)
+        if self.boss is not None:
+            self.boss.update(dt, self.maze, detection_target)
+
+    def _update_shards(self):
+        if (self.game_over or self.level_complete
+                or self.game_complete or self.player.health <= 0):
+            return
+
+        for shard in self.shards:
+            if shard.check_collection(self.player):
+                self.collected_shards += 1
+                self._award_xp(settings.MOON_SHARD_XP)
+
+    def _update_heart_shards(self):
+        if (self.game_over or self.level_complete
+                or self.game_complete or self.player.health <= 0):
+            return
+
+        for shard in self.heart_shards:
+            if shard.check_collection(self.player):
+                self.player.increase_max_health(1)
+                self._show_message(self.HEART_SHARD_MESSAGE, 2.0)
+
+    def _update_exit(self):
+        if (self.game_over or self.level_complete
+                or self.game_complete or self.player.health <= 0):
+            return
+        if not self.exit_gate.unlocked:
+            return
+        if not self.exit_gate.touches(self.player):
+            return
+
+        if self.exit_gate.unlocked:
+            if self.level_manager.is_last:
+                self.game_complete = True
+            else:
+                self.level_complete = True
+        else:
+            self._show_message(self._locked_message(), 2.0)
+
+    def _draw(self):
+        self.screen.fill((30, 30, 30))
+        self.maze.draw(self.screen)
+        for shard in self.shards:
+            shard.draw(self.screen)
+        for shard in self.heart_shards:
+            shard.draw(self.screen)
+        for enemy in self.enemies:
+            if enemy.is_alive:
+                enemy.draw(self.screen)
+        if self.boss is not None:
+            self.boss.draw(self.screen)
+        if not self._gameplay_blocked():
+            for projectile in self.projectiles:
+                projectile.draw(self.screen)
+        if self.exit_gate.unlocked:
+            self.exit_gate.draw(self.screen)
+        self.player.draw(self.screen)
+
+        message = self.message if self.message_timer > 0 else None
+        self.hud.draw(
+            self.screen,
+            self.collected_shards,
+            self.total_shards,
+            message,
+            self.current_level.number,
+            self.current_level.name,
+            self.player.health,
+            self.player.max_health,
+            player_level=self.player.level,
+            xp=self.player.xp,
+            xp_required=self.player.xp_to_next,
+            upgrade_points=self.player.upgrade_points,
+            enemies_remaining=self.enemies_remaining,
+            enemies_total=self.total_enemies,
+        )
+        self.hud.draw_lunar_shift(
+            self.screen,
+            self.LUNAR_PHASES[self.selected_lunar_phase],
+            self.active_lunar_phase,
+            self.lunar_timer,
+            self.lunar_cooldown,
+        )
+        if self.boss is not None and self.boss.is_engaged:
+            self.hud.draw_boss_bar(
+                self.screen,
+                self.boss.name,
+                self.boss.health,
+                self.boss.max_health,
+            )
+
+        if self.upgrade_menu_open:
+            self.hud.draw_upgrade_menu(
+                self.screen,
+                self.player.upgrade_points,
+                self.player.upgrade_ranks,
+            )
+
+        if self.game_over:
+            self.hud.draw_game_over(self.screen)
+        elif self.game_complete:
+            self.hud.draw_game_complete(self.screen)
+        elif self.level_complete:
+            next_config = self.level_manager.levels[self.level_manager.index + 1]
+            self.hud.draw_level_complete(
+                self.screen,
+                self.total_enemies,
+                next_config.number,
+                next_config.name,
+            )
+
+        pygame.display.flip()
+
+    def run(self):
+        running = True
+        while running:
+            for event in pygame.event.get():
+                if event.type == pygame.QUIT:
+                    running = False
+                elif (event.type == pygame.KEYDOWN
+                      and event.key == self.UPGRADE_MENU_KEY):
+                    self._toggle_upgrade_menu()
+                elif (event.type == pygame.KEYDOWN
+                      and self.upgrade_menu_open
+                      and event.key in self.UPGRADE_KEYS):
+                    self._purchase_upgrade(self.UPGRADE_KEYS[event.key])
+                elif (event.type == pygame.KEYDOWN
+                      and event.key == self.RESTART_KEY
+                      and self.game_over
+                      and not self.upgrade_menu_open):
+                    self._restart_level()
+                elif (event.type == pygame.KEYDOWN
+                      and event.key == self.CONTINUE_KEY
+                      and not self.upgrade_menu_open):
+                    if self.level_complete:
+                        self._advance_level()
+                    elif self.game_complete:
+                        self._start_new_game()
+                elif (event.type == pygame.KEYDOWN
+                      and event.key == self.NEXT_PHASE_KEY
+                      and not self._gameplay_blocked()):
+                    self._cycle_lunar_phase()
+                elif (event.type == pygame.KEYDOWN
+                      and event.key == self.LUNAR_SHIFT_KEY
+                      and not self._gameplay_blocked()):
+                    self._activate_lunar_shift()
+                elif (event.type == pygame.KEYDOWN
+                      and event.key == self.ATTACK_KEY
+                      and not self._gameplay_blocked()):
+                    self._fire_moon_blast()
+
+            dt = self.clock.tick(settings.FPS) / 1000
+            self._check_game_over()
+
+            if not self._gameplay_blocked():
+                self._update_lunar_shift(dt)
+                self.player.update(dt, self.maze)
+                detection_target = (
+                    None if self.player.is_lunar_invisible else self.player
+                )
+                self._update_combatants(dt, detection_target)
+                self._update_projectiles(dt)
+                self._check_enemy_contact()
+
+                if not self._gameplay_blocked():
+                    self._update_shards()
+                    self._update_heart_shards()
+                    self._update_exit()
+            else:
+                self.player.update_invulnerability(dt)
+
+            if self.message_timer > 0:
+                self.message_timer = max(0.0, self.message_timer - dt)
+
+            self._draw()
+
+        pygame.quit()

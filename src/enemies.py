@@ -1,0 +1,1165 @@
+import math
+
+import pygame
+
+
+class Enemy:
+    RADIUS = 18
+    SPEED = 0
+    HEALTH = 1
+    XP_VALUE = 15
+    DETECTION_RADIUS = 0
+    CONTACT_DAMAGE = 1
+    ATTACK_RADIUS = None
+    ATTACK_COOLDOWN = 0.0
+    POWER_ATTACK_DAMAGE = None
+    TELEGRAPH_COLOR = (255, 130, 130)
+    ATTACK_COLOR = (255, 225, 140)
+    COLOR = (200, 200, 200)
+    OUTLINE_COLOR = (0, 0, 0)
+
+    def __init__(self, x, y, radius=None, speed=None, health=None,
+                 detection_radius=None, xp_value=None, contact_damage=None,
+                 attack_radius=None, attack_cooldown=None):
+        self.position = pygame.Vector2(x, y)
+        self.radius = self.RADIUS if radius is None else radius
+        self.speed = self.SPEED if speed is None else speed
+        self.max_health = self.HEALTH if health is None else health
+        self.health = self.max_health
+        self.detection_radius = (
+            self.DETECTION_RADIUS
+            if detection_radius is None else detection_radius
+        )
+        self.xp_value = self.XP_VALUE if xp_value is None else xp_value
+        self.rewarded = False
+        self.chasing = False
+
+        self.contact_damage = (
+            self.CONTACT_DAMAGE if contact_damage is None else contact_damage
+        )
+        self.attack_radius = (
+            self.ATTACK_RADIUS if attack_radius is None else attack_radius
+        )
+        self.attack_cooldown = (
+            self.ATTACK_COOLDOWN if attack_cooldown is None else attack_cooldown
+        )
+        self.attack_timer = 0.0
+        self.attack_active = False
+        self.attack_active_timer = 0.0
+        self.telegraph_timer = 0.0
+
+    @property
+    def is_alive(self):
+        return self.health > 0
+
+    @property
+    def current_contact_damage(self):
+        if self.attack_active and self.POWER_ATTACK_DAMAGE is not None:
+            return self.POWER_ATTACK_DAMAGE
+        return self.contact_damage
+
+    def take_damage(self, amount=1):
+        if not self.is_alive or amount <= 0:
+            return False
+        self.health = max(0, self.health - amount)
+        if not self.is_alive:
+            self.chasing = False
+            self.attack_active = False
+            self.telegraph_timer = 0.0
+        return True
+
+    def update(self, dt, maze=None, player=None):
+        # Base enemies are stationary; subclasses can override this.
+        self.chasing = False
+        if not self.is_alive:
+            return None
+        return None
+
+    def _begin_telegraph(self, duration):
+        self.telegraph_timer = max(0.0, duration)
+        self.attack_active = False
+        self.attack_active_timer = 0.0
+
+    def _update_telegraph(self, dt, active_duration):
+        if self.telegraph_timer <= 0:
+            return False
+        self.telegraph_timer = max(0.0, self.telegraph_timer - dt)
+        if self.telegraph_timer == 0.0:
+            self.attack_active = True
+            self.attack_active_timer = max(0.0, active_duration)
+            return True
+        return False
+
+    def _update_active_attack(self, dt, cooldown):
+        if not self.attack_active:
+            return False
+        self.attack_active_timer = max(0.0, self.attack_active_timer - dt)
+        if self.attack_active_timer == 0.0:
+            self.attack_active = False
+            self.attack_timer = max(0.0, cooldown)
+            return True
+        return False
+
+    def _move_axis(self, distance, axis, maze):
+        if distance == 0:
+            return
+
+        steps = max(1, math.ceil(abs(distance) / max(1, self.radius / 2)))
+        step = distance / steps
+
+        for _ in range(steps):
+            previous = getattr(self.position, axis)
+            setattr(self.position, axis, previous + step)
+            if maze is not None and self._hits_wall(maze):
+                setattr(self.position, axis, previous)
+                break
+
+    def _hits_wall(self, maze):
+        tile = maze.tile_size
+        left = int((self.position.x - self.radius) // tile)
+        right = int((self.position.x + self.radius) // tile)
+        top = int((self.position.y - self.radius) // tile)
+        bottom = int((self.position.y + self.radius) // tile)
+
+        for row in range(top, bottom + 1):
+            for col in range(left, right + 1):
+                if not maze.is_wall(col, row):
+                    continue
+
+                wall = pygame.Rect(col * tile, row * tile, tile, tile)
+                closest_x = max(wall.left, min(self.position.x, wall.right))
+                closest_y = max(wall.top, min(self.position.y, wall.bottom))
+                dx = self.position.x - closest_x
+                dy = self.position.y - closest_y
+                if dx * dx + dy * dy < self.radius * self.radius:
+                    return True
+
+        return False
+
+    def _draw_attack_indicator(self, screen):
+        if not self.is_alive:
+            return
+        extra = max(0.0, self.attack_radius or 0.0)
+        radius = max(1, int(self.radius + extra))
+        center = (round(self.position.x), round(self.position.y))
+        if self.telegraph_timer > 0:
+            pygame.draw.circle(screen, self.TELEGRAPH_COLOR, center, radius, 2)
+        elif self.attack_active:
+            pygame.draw.circle(screen, self.ATTACK_COLOR, center, radius, 3)
+
+    def draw(self, screen):
+        center = (round(self.position.x), round(self.position.y))
+        pygame.draw.circle(screen, self.OUTLINE_COLOR, center, self.radius + 2)
+        pygame.draw.circle(screen, self.COLOR, center, self.radius)
+        self._draw_attack_indicator(screen)
+
+
+class ChaserEnemy(Enemy):
+    APPROACH_SPEED_MULTIPLIER = 1.0
+
+    def _move_behavior(self, dt, maze, player):
+        if player is None or dt <= 0:
+            self.chasing = False
+            return
+
+        offset = pygame.Vector2(
+            player.position.x - self.position.x,
+            player.position.y - self.position.y,
+        )
+        distance_squared = offset.length_squared()
+        if distance_squared > self.detection_radius * self.detection_radius:
+            self.chasing = False
+            return
+
+        self.chasing = True
+        if distance_squared == 0:
+            return
+
+        direction = offset.normalize()
+        movement = (
+            direction
+            * self.speed
+            * self.APPROACH_SPEED_MULTIPLIER
+            * dt
+        )
+        self._move_axis(movement.x, "x", maze)
+        self._move_axis(movement.y, "y", maze)
+
+    def update(self, dt, maze=None, player=None):
+        if not self.is_alive:
+            self.chasing = False
+            return
+        if dt <= 0:
+            return
+        self._move_behavior(dt, maze, player)
+
+
+class PatrolEnemy(Enemy):
+    PATROL_OFFSETS = [
+        (0, 0),
+        (-120, 0),
+        (-120, 80),
+        (80, 80),
+        (80, 0),
+    ]
+    ARRIVAL_TOLERANCE = 2.0
+
+    def __init__(self, x, y, radius=None, speed=None, health=None,
+                 detection_radius=None, patrol_points=None, xp_value=None,
+                 contact_damage=None, attack_radius=None,
+                 attack_cooldown=None):
+        super().__init__(
+            x, y, radius, speed, health, detection_radius, xp_value,
+            contact_damage, attack_radius, attack_cooldown,
+        )
+        if patrol_points is None:
+            patrol_points = [
+                (x + dx, y + dy) for dx, dy in self.PATROL_OFFSETS
+            ]
+        self.patrol_points = [pygame.Vector2(point) for point in patrol_points]
+        self.patrol_index = 0
+
+    @property
+    def patrol_target(self):
+        if not self.patrol_points:
+            return self.position.copy()
+        return self.patrol_points[self.patrol_index].copy()
+
+    def _advance_patrol(self):
+        if self.patrol_points:
+            self.patrol_index = (
+                self.patrol_index + 1
+            ) % len(self.patrol_points)
+
+    def update(self, dt, maze=None, player=None):
+        # Patrol enemies follow their route only; the player is ignored.
+        self.chasing = False
+        if not self.is_alive:
+            return
+
+        if not self.patrol_points or dt <= 0:
+            return
+
+        target = self.patrol_points[self.patrol_index]
+        offset = pygame.Vector2(
+            target.x - self.position.x,
+            target.y - self.position.y,
+        )
+        if offset.length_squared() <= self.ARRIVAL_TOLERANCE ** 2:
+            self._advance_patrol()
+            target = self.patrol_points[self.patrol_index]
+            offset = pygame.Vector2(
+                target.x - self.position.x,
+                target.y - self.position.y,
+            )
+
+        distance = offset.length()
+        if distance == 0:
+            return
+
+        direction = offset.normalize()
+        travel = min(self.speed * dt, distance)
+        movement = direction * travel
+        self._move_axis(movement.x, "x", maze)
+        self._move_axis(movement.y, "y", maze)
+
+        remaining = pygame.Vector2(
+            target.x - self.position.x,
+            target.y - self.position.y,
+        )
+        if remaining.length_squared() <= self.ARRIVAL_TOLERANCE ** 2:
+            self._advance_patrol()
+
+
+class AmbushEnemy(Enemy):
+    WINDUP_DURATION = 0.25
+    BURST_DURATION = 0.30
+    RECOVERY_DURATION = 0.35
+    BURST_SPEED_MULTIPLIER = 1.0
+    RETURN_SPEED_MULTIPLIER = 0.45
+    HOME_TOLERANCE = 2.0
+
+    def __init__(self, x, y, *args, **kwargs):
+        super().__init__(x, y, *args, **kwargs)
+        self.home = pygame.Vector2(x, y)
+        self.ambush_state = "idle"
+        self.ambush_direction = pygame.Vector2(1, 0)
+        self.state_timer = 0.0
+        self.attack_timer = max(0.0, self.attack_cooldown)
+
+    def _cancel_ambush(self):
+        self.ambush_state = "recover"
+        self.state_timer = self.RECOVERY_DURATION
+        self.attack_active = False
+        self.attack_active_timer = 0.0
+        self.telegraph_timer = 0.0
+        self.attack_timer = max(0.0, self.attack_cooldown)
+        self.chasing = False
+
+    def _return_home(self, dt, maze):
+        offset = pygame.Vector2(
+            self.home.x - self.position.x,
+            self.home.y - self.position.y,
+        )
+        if offset.length_squared() <= self.HOME_TOLERANCE ** 2:
+            self.ambush_state = "idle"
+            return
+        self.ambush_state = "return"
+        direction = offset.normalize()
+        movement = (
+            direction
+            * self.speed
+            * self.RETURN_SPEED_MULTIPLIER
+            * dt
+        )
+        self._move_axis(movement.x, "x", maze)
+        self._move_axis(movement.y, "y", maze)
+
+    def update(self, dt, maze=None, player=None):
+        if not self.is_alive:
+            self.chasing = False
+            return
+        if dt <= 0:
+            return
+
+        self.attack_timer = max(0.0, self.attack_timer - dt)
+
+        if player is None:
+            if self.ambush_state in ("windup", "burst"):
+                self._cancel_ambush()
+            elif self.ambush_state == "recover":
+                self.state_timer = max(0.0, self.state_timer - dt)
+                if self.state_timer == 0.0:
+                    self.ambush_state = "idle"
+            self.chasing = False
+            self._return_home(dt, maze)
+            return
+
+        offset = pygame.Vector2(
+            player.position.x - self.position.x,
+            player.position.y - self.position.y,
+        )
+        distance_squared = offset.length_squared()
+        in_range = (
+            distance_squared
+            <= self.detection_radius * self.detection_radius
+        )
+
+        if self.ambush_state == "idle":
+            self.chasing = in_range
+            if not in_range:
+                self._return_home(dt, maze)
+                return
+            if self.attack_timer == 0.0:
+                self.ambush_state = "windup"
+                self._begin_telegraph(self.WINDUP_DURATION)
+                self.ambush_direction = (
+                    offset.normalize() if distance_squared > 0
+                    else pygame.Vector2(1, 0)
+                )
+                self.chasing = True
+            return
+
+        if self.ambush_state == "windup":
+            self.chasing = True
+            if self._update_telegraph(dt, self.BURST_DURATION):
+                self.ambush_state = "burst"
+            return
+
+        if self.ambush_state == "burst":
+            self.chasing = True
+            movement = (
+                self.ambush_direction
+                * self.speed
+                * self.BURST_SPEED_MULTIPLIER
+                * dt
+            )
+            self._move_axis(movement.x, "x", maze)
+            self._move_axis(movement.y, "y", maze)
+            if self._update_active_attack(dt, self.attack_cooldown):
+                self.ambush_state = "recover"
+                self.state_timer = self.RECOVERY_DURATION
+            return
+
+        if self.ambush_state == "recover":
+            self.chasing = False
+            self.state_timer = max(0.0, self.state_timer - dt)
+            if self.state_timer == 0.0:
+                self.ambush_state = "idle"
+            return
+
+        if self.ambush_state == "return":
+            self.chasing = False
+            self._return_home(dt, maze)
+
+
+class HoverEnemy(Enemy):
+    HOVER_AMPLITUDE = 0.45
+    HOVER_FREQUENCY = 4.0
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.hover_phase = 0.0
+
+    def _move_hover(self, dt, maze, player):
+        if player is None or dt <= 0:
+            self.chasing = False
+            return
+
+        offset = pygame.Vector2(
+            player.position.x - self.position.x,
+            player.position.y - self.position.y,
+        )
+        distance_squared = offset.length_squared()
+        if distance_squared > self.detection_radius * self.detection_radius:
+            self.chasing = False
+            return
+
+        self.chasing = True
+        if distance_squared == 0:
+            return
+
+        base_direction = offset.normalize()
+        perpendicular = pygame.Vector2(
+            -base_direction.y,
+            base_direction.x,
+        )
+        wave = math.sin(self.hover_phase) * self.HOVER_AMPLITUDE
+        direction = base_direction + perpendicular * wave
+        if direction.length_squared() > 0:
+            direction = direction.normalize()
+        movement = direction * self.speed * dt
+        self._move_axis(movement.x, "x", maze)
+        self._move_axis(movement.y, "y", maze)
+
+    def update(self, dt, maze=None, player=None):
+        if not self.is_alive:
+            self.chasing = False
+            return
+        if dt <= 0:
+            return
+        self.hover_phase += dt * self.HOVER_FREQUENCY
+        self._move_hover(dt, maze, player)
+
+
+class DivingHoverEnemy(HoverEnemy):
+    WINDUP_DURATION = 0.50
+    DIVE_DURATION = 0.35
+    RECOVERY_DURATION = 0.55
+    DIVE_SPEED_MULTIPLIER = 1.8
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.dive_state = "hover"
+        self.dive_direction = pygame.Vector2(1, 0)
+        self.state_timer = 0.0
+        self.attack_timer = max(0.0, self.attack_cooldown)
+
+    def _cancel_dive(self):
+        self.dive_state = "recover"
+        self.state_timer = self.RECOVERY_DURATION
+        self.attack_active = False
+        self.attack_active_timer = 0.0
+        self.telegraph_timer = 0.0
+        self.attack_timer = max(0.0, self.attack_cooldown)
+        self.chasing = False
+
+    def update(self, dt, maze=None, player=None):
+        if not self.is_alive:
+            self.chasing = False
+            return
+        if dt <= 0:
+            return
+
+        self.hover_phase += dt * self.HOVER_FREQUENCY
+        self.attack_timer = max(0.0, self.attack_timer - dt)
+
+        if self.dive_state == "hover":
+            self._move_hover(dt, maze, player)
+            if player is not None and self.chasing and self.attack_timer == 0.0:
+                offset = pygame.Vector2(
+                    player.position.x - self.position.x,
+                    player.position.y - self.position.y,
+                )
+                if offset.length_squared() > 0:
+                    self.dive_direction = offset.normalize()
+                self.dive_state = "windup"
+                self._begin_telegraph(self.WINDUP_DURATION)
+                self.chasing = True
+            return
+
+        if player is None:
+            if self.dive_state in ("windup", "dive"):
+                self._cancel_dive()
+            elif self.dive_state == "recover":
+                self.state_timer = max(0.0, self.state_timer - dt)
+                if self.state_timer == 0.0:
+                    self.dive_state = "hover"
+            self.chasing = False
+            return
+
+        if self.dive_state == "windup":
+            self.chasing = True
+            if self._update_telegraph(dt, self.DIVE_DURATION):
+                self.dive_state = "dive"
+            return
+
+        if self.dive_state == "dive":
+            self.chasing = True
+            movement = (
+                self.dive_direction
+                * self.speed
+                * self.DIVE_SPEED_MULTIPLIER
+                * dt
+            )
+            self._move_axis(movement.x, "x", maze)
+            self._move_axis(movement.y, "y", maze)
+            if self._update_active_attack(dt, self.attack_cooldown):
+                self.dive_state = "recover"
+                self.state_timer = self.RECOVERY_DURATION
+            return
+
+        if self.dive_state == "recover":
+            self.chasing = False
+            self.state_timer = max(0.0, self.state_timer - dt)
+            if self.state_timer == 0.0:
+                self.dive_state = "hover"
+
+
+class AreaAttackEnemy(Enemy):
+    TELEGRAPH_DURATION = 0.60
+    ATTACK_DURATION = 0.25
+    INITIAL_ATTACK_DELAY = None
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        initial = (
+            self.attack_cooldown if self.INITIAL_ATTACK_DELAY is None
+            else self.INITIAL_ATTACK_DELAY
+        )
+        self.attack_timer = max(0.0, initial)
+
+    def _move_behavior(self, dt, maze, player):
+        # Subclasses provide movement; area timing is handled here.
+        return
+
+    def update(self, dt, maze=None, player=None):
+        if not self.is_alive:
+            self.chasing = False
+            return
+        if dt <= 0:
+            return
+
+        if self.attack_active:
+            self._update_active_attack(dt, self.attack_cooldown)
+        elif self.telegraph_timer > 0:
+            self._update_telegraph(dt, self.ATTACK_DURATION)
+        else:
+            self.attack_timer = max(0.0, self.attack_timer - dt)
+            if self.attack_timer == 0.0:
+                self._begin_telegraph(self.TELEGRAPH_DURATION)
+
+        self._move_behavior(dt, maze, player)
+
+
+class KitingEnemy(AreaAttackEnemy):
+    MIN_PREFERRED_DISTANCE = 140.0
+    MAX_PREFERRED_DISTANCE = 260.0
+    STRAFE_SPEED_MULTIPLIER = 0.60
+    KITE_FLIP_INTERVAL = 2.0
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.kite_side = 1.0
+        self.kite_timer = self.KITE_FLIP_INTERVAL
+
+    def _move_behavior(self, dt, maze, player):
+        if player is None or dt <= 0:
+            self.chasing = False
+            return
+
+        offset = pygame.Vector2(
+            player.position.x - self.position.x,
+            player.position.y - self.position.y,
+        )
+        distance_squared = offset.length_squared()
+        if distance_squared > self.detection_radius * self.detection_radius:
+            self.chasing = False
+            return
+        if distance_squared == 0:
+            self.chasing = True
+            return
+
+        self.chasing = True
+        self.kite_timer = max(0.0, self.kite_timer - dt)
+        if self.kite_timer == 0.0:
+            self.kite_side *= -1.0
+            self.kite_timer = self.KITE_FLIP_INTERVAL
+
+        to_player = offset.normalize()
+        distance = math.sqrt(distance_squared)
+        if distance < self.MIN_PREFERRED_DISTANCE:
+            direction = -to_player
+            speed_multiplier = 1.0
+        elif distance > self.MAX_PREFERRED_DISTANCE:
+            direction = to_player
+            speed_multiplier = 1.0
+        else:
+            perpendicular = pygame.Vector2(-to_player.y, to_player.x)
+            direction = perpendicular * self.kite_side
+            speed_multiplier = self.STRAFE_SPEED_MULTIPLIER
+            if direction.length_squared() > 0:
+                direction = direction.normalize()
+
+        movement = (
+            direction
+            * self.speed
+            * speed_multiplier
+            * dt
+        )
+        self._move_axis(movement.x, "x", maze)
+        self._move_axis(movement.y, "y", maze)
+
+
+class ChargerEnemy(Enemy):
+    WINDUP_DURATION = 0.35
+    CHARGE_DURATION = 0.35
+    RECOVERY_DURATION = 0.60
+    APPROACH_SPEED_MULTIPLIER = 0.55
+    CHARGE_SPEED_MULTIPLIER = 1.0
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.charge_state = "idle"
+        self.charge_direction = pygame.Vector2(1, 0)
+        self.state_timer = 0.0
+        self.attack_timer = max(0.0, self.attack_cooldown)
+
+    def _charge_speed_multiplier(self, dt):
+        return self.CHARGE_SPEED_MULTIPLIER
+
+    def _charge_direction(self, dt):
+        return self.charge_direction.copy()
+
+    def _charge_step(self, dt, maze):
+        direction = self._charge_direction(dt)
+        if direction.length_squared() > 0:
+            direction = direction.normalize()
+        movement = (
+            direction
+            * self.speed
+            * self._charge_speed_multiplier(dt)
+            * dt
+        )
+        before = self.position.copy()
+        self._move_axis(movement.x, "x", maze)
+        self._move_axis(movement.y, "y", maze)
+        return before != self.position
+
+    def _end_charge(self):
+        self.charge_state = "recover"
+        self.state_timer = self.RECOVERY_DURATION
+        self.attack_active = False
+        self.attack_active_timer = 0.0
+        self.telegraph_timer = 0.0
+        self.attack_timer = max(0.0, self.attack_cooldown)
+        self.chasing = False
+
+    def update(self, dt, maze=None, player=None):
+        if not self.is_alive:
+            self.chasing = False
+            return
+        if dt <= 0:
+            return
+
+        self.attack_timer = max(0.0, self.attack_timer - dt)
+
+        if player is None:
+            if self.charge_state in ("windup", "charge"):
+                self._end_charge()
+            elif self.charge_state == "recover":
+                self.state_timer = max(0.0, self.state_timer - dt)
+                if self.state_timer == 0.0:
+                    self.charge_state = "idle"
+            self.chasing = False
+            return
+
+        offset = pygame.Vector2(
+            player.position.x - self.position.x,
+            player.position.y - self.position.y,
+        )
+        distance_squared = offset.length_squared()
+        in_range = (
+            distance_squared
+            <= self.detection_radius * self.detection_radius
+        )
+
+        if self.charge_state == "idle":
+            self.chasing = in_range
+            if not in_range:
+                return
+            if distance_squared > 0:
+                direction = offset.normalize()
+                movement = (
+                    direction
+                    * self.speed
+                    * self.APPROACH_SPEED_MULTIPLIER
+                    * dt
+                )
+                self._move_axis(movement.x, "x", maze)
+                self._move_axis(movement.y, "y", maze)
+            if self.attack_timer == 0.0:
+                self.charge_state = "windup"
+                self._begin_telegraph(self.WINDUP_DURATION)
+                self.charge_direction = (
+                    offset.normalize() if distance_squared > 0
+                    else pygame.Vector2(1, 0)
+                )
+            return
+
+        if self.charge_state == "windup":
+            self.chasing = True
+            if self._update_telegraph(dt, self.CHARGE_DURATION):
+                self.charge_state = "charge"
+            return
+
+        if self.charge_state == "charge":
+            self.chasing = True
+            moved = self._charge_step(dt, maze)
+            ended = self._update_active_attack(dt, self.attack_cooldown)
+            if ended or not moved:
+                self._end_charge()
+            return
+
+        if self.charge_state == "recover":
+            self.chasing = False
+            self.state_timer = max(0.0, self.state_timer - dt)
+            if self.state_timer == 0.0:
+                self.charge_state = "idle"
+
+
+class OrbitEnemy(Enemy):
+    PREFERRED_DISTANCE = 170.0
+    ORBIT_FLIP_INTERVAL = 2.5
+    HOVER_FREQUENCY = 3.0
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.orbit_side = 1.0
+        self.orbit_timer = self.ORBIT_FLIP_INTERVAL
+        self.orbit_phase = 0.0
+
+    def update(self, dt, maze=None, player=None):
+        if not self.is_alive:
+            self.chasing = False
+            return
+        if dt <= 0:
+            return
+
+        self.orbit_phase += dt * self.HOVER_FREQUENCY
+        if player is None:
+            self.chasing = False
+            return
+
+        offset = pygame.Vector2(
+            player.position.x - self.position.x,
+            player.position.y - self.position.y,
+        )
+        distance_squared = offset.length_squared()
+        if distance_squared > self.detection_radius * self.detection_radius:
+            self.chasing = False
+            return
+        if distance_squared == 0:
+            self.chasing = True
+            return
+
+        self.chasing = True
+        self.orbit_timer = max(0.0, self.orbit_timer - dt)
+        if self.orbit_timer == 0.0:
+            self.orbit_side *= -1.0
+            self.orbit_timer = self.ORBIT_FLIP_INTERVAL
+
+        to_player = offset.normalize()
+        distance = math.sqrt(distance_squared)
+        if distance > self.PREFERRED_DISTANCE * 1.25:
+            direction = to_player
+        elif distance < self.PREFERRED_DISTANCE * 0.75:
+            direction = -to_player
+        else:
+            perpendicular = pygame.Vector2(-to_player.y, to_player.x)
+            drift = math.sin(self.orbit_phase) * 0.20
+            direction = perpendicular * self.orbit_side + to_player * drift
+            if direction.length_squared() > 0:
+                direction = direction.normalize()
+
+        movement = direction * self.speed * dt
+        self._move_axis(movement.x, "x", maze)
+        self._move_axis(movement.y, "y", maze)
+
+
+class Tikbalang(Enemy):
+    RADIUS = 18
+    SPEED = 110
+    HEALTH = 2
+    XP_VALUE = 25
+    DETECTION_RADIUS = 260
+    COLOR = (130, 85, 50)
+    OUTLINE_COLOR = (35, 25, 20)
+    MANE_COLOR = (45, 35, 30)
+    MUZZLE_COLOR = (195, 155, 105)
+    EYE_COLOR = (255, 220, 120)
+
+    def update(self, dt, maze=None, player=None):
+        if not self.is_alive:
+            self.chasing = False
+            return
+
+        if player is None or dt <= 0:
+            self.chasing = False
+            return
+
+        offset = pygame.Vector2(
+            player.position.x - self.position.x,
+            player.position.y - self.position.y,
+        )
+        distance_squared = offset.length_squared()
+        if distance_squared > self.detection_radius * self.detection_radius:
+            self.chasing = False
+            return
+
+        self.chasing = True
+        if distance_squared == 0:
+            return
+
+        direction = offset.normalize()
+        movement = direction * self.speed * dt
+        self._move_axis(movement.x, "x", maze)
+        self._move_axis(movement.y, "y", maze)
+
+    def draw(self, screen):
+        x, y = round(self.position.x), round(self.position.y)
+        r = self.radius
+
+        pygame.draw.circle(screen, self.MANE_COLOR, (x, y - r // 3), r)
+        pygame.draw.circle(screen, self.OUTLINE_COLOR, (x, y), r + 2)
+        pygame.draw.circle(screen, self.COLOR, (x, y), r)
+
+        pygame.draw.polygon(
+            screen,
+            self.MANE_COLOR,
+            [
+                (x - r, y - r // 2),
+                (x - r // 2, y - r - r // 3),
+                (x - r // 4, y - r // 2),
+            ],
+        )
+        pygame.draw.polygon(
+            screen,
+            self.MANE_COLOR,
+            [
+                (x + r, y - r // 2),
+                (x + r // 2, y - r - r // 3),
+                (x + r // 4, y - r // 2),
+            ],
+        )
+
+        pygame.draw.circle(
+            screen,
+            self.MUZZLE_COLOR,
+            (x, y + r // 2),
+            max(5, r // 2),
+        )
+        pygame.draw.circle(
+            screen,
+            self.EYE_COLOR,
+            (x - r // 3, y - r // 4),
+            max(2, r // 6),
+        )
+        pygame.draw.circle(
+            screen,
+            self.EYE_COLOR,
+            (x + r // 3, y - r // 4),
+            max(2, r // 6),
+        )
+
+
+class Kapre(PatrolEnemy):
+    RADIUS = 20
+    SPEED = 70
+    HEALTH = 6
+    XP_VALUE = 35
+    PATROL_OFFSETS = [
+        (0, 0),
+        (-120, 0),
+        (-120, 80),
+        (80, 80),
+        (80, 0),
+    ]
+    COLOR = (65, 100, 75)
+    OUTLINE_COLOR = (30, 50, 38)
+    BARK_COLOR = (45, 65, 50)
+    LEAF_COLOR = (95, 145, 90)
+    EYE_COLOR = (255, 120, 80)
+
+    def draw(self, screen):
+        x, y = round(self.position.x), round(self.position.y)
+        r = self.radius
+
+        pygame.draw.rect(
+            screen,
+            self.BARK_COLOR,
+            pygame.Rect(x - r // 3, y, max(6, 2 * r // 3), r),
+        )
+        pygame.draw.circle(screen, self.OUTLINE_COLOR, (x, y - r // 3), r + 2)
+        pygame.draw.circle(screen, self.COLOR, (x, y - r // 3), r)
+
+        pygame.draw.polygon(
+            screen,
+            self.LEAF_COLOR,
+            [
+                (x - r, y - r // 2),
+                (x, y - r - r // 2),
+                (x + r, y - r // 2),
+                (x, y - r // 3),
+            ],
+        )
+        pygame.draw.circle(
+            screen,
+            self.EYE_COLOR,
+            (x - r // 3, y - r // 4),
+            max(2, r // 6),
+        )
+        pygame.draw.circle(
+            screen,
+            self.EYE_COLOR,
+            (x + r // 3, y - r // 4),
+            max(2, r // 6),
+        )
+
+
+class Engkanto(ChaserEnemy):
+    RADIUS = 17
+    SPEED = 80
+    HEALTH = 2
+    DETECTION_RADIUS = 180
+    COLOR = (95, 190, 175)
+    OUTLINE_COLOR = (35, 75, 70)
+
+
+class NunoSaPunso(AmbushEnemy):
+    RADIUS = 18
+    SPEED = 125
+    HEALTH = 3
+    DETECTION_RADIUS = 110
+    WINDUP_DURATION = 0.30
+    BURST_DURATION = 0.28
+    RECOVERY_DURATION = 0.45
+    COLOR = (120, 95, 65)
+    OUTLINE_COLOR = (55, 40, 25)
+
+
+class Sigbin(ChargerEnemy):
+    RADIUS = 16
+    SPEED = 150
+    HEALTH = 3
+    DETECTION_RADIUS = 140
+    WINDUP_DURATION = 0.22
+    CHARGE_DURATION = 0.30
+    RECOVERY_DURATION = 0.45
+    ZIGZAG_AMPLITUDE = 0.65
+    ZIGZAG_FREQUENCY = 14.0
+    COLOR = (120, 80, 130)
+    OUTLINE_COLOR = (45, 25, 55)
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.zigzag_phase = 0.0
+
+    def _charge_direction(self, dt):
+        direction = self.charge_direction.copy()
+        if direction.length_squared() == 0:
+            return pygame.Vector2(1, 0)
+        self.zigzag_phase += dt * self.ZIGZAG_FREQUENCY
+        perpendicular = pygame.Vector2(-direction.y, direction.x)
+        wobble = math.sin(self.zigzag_phase) * self.ZIGZAG_AMPLITUDE
+        steered = direction + perpendicular * wobble
+        return steered.normalize() if steered.length_squared() > 0 else direction
+
+
+class Wakwak(HoverEnemy):
+    RADIUS = 16
+    SPEED = 95
+    HEALTH = 3
+    DETECTION_RADIUS = 240
+    COLOR = (95, 100, 140)
+    OUTLINE_COLOR = (35, 35, 60)
+
+
+class Tiyanak(AmbushEnemy):
+    RADIUS = 17
+    SPEED = 140
+    HEALTH = 4
+    DETECTION_RADIUS = 170
+    WINDUP_DURATION = 0.45
+    BURST_DURATION = 0.40
+    RECOVERY_DURATION = 0.50
+    COLOR = (185, 105, 105)
+    OUTLINE_COLOR = (70, 30, 35)
+
+
+class Mangkukulam(KitingEnemy):
+    RADIUS = 18
+    SPEED = 85
+    HEALTH = 4
+    DETECTION_RADIUS = 300
+    ATTACK_RADIUS = 22
+    ATTACK_COOLDOWN = 2.5
+    TELEGRAPH_DURATION = 0.50
+    ATTACK_DURATION = 0.25
+    COLOR = (130, 70, 155)
+    OUTLINE_COLOR = (45, 25, 60)
+
+
+class Multo(AreaAttackEnemy):
+    RADIUS = 20
+    SPEED = 60
+    HEALTH = 5
+    DETECTION_RADIUS = 220
+    ATTACK_RADIUS = 26
+    ATTACK_COOLDOWN = 3.0
+    TELEGRAPH_DURATION = 0.60
+    ATTACK_DURATION = 0.30
+    DRIFT_AMPLITUDE = 0.70
+    DRIFT_FREQUENCY = 2.2
+    COLOR = (175, 210, 225)
+    OUTLINE_COLOR = (75, 105, 125)
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.drift_phase = 0.0
+
+    def _move_behavior(self, dt, maze, player):
+        self.drift_phase += dt * self.DRIFT_FREQUENCY
+        if player is None or dt <= 0:
+            self.chasing = False
+            return
+
+        offset = pygame.Vector2(
+            player.position.x - self.position.x,
+            player.position.y - self.position.y,
+        )
+        distance_squared = offset.length_squared()
+        if distance_squared > self.detection_radius * self.detection_radius:
+            self.chasing = False
+            return
+        if distance_squared == 0:
+            self.chasing = True
+            return
+
+        self.chasing = True
+        to_player = offset.normalize()
+        perpendicular = pygame.Vector2(-to_player.y, to_player.x)
+        drift = math.sin(self.drift_phase) * self.DRIFT_AMPLITUDE
+        direction = to_player + perpendicular * drift
+        if direction.length_squared() > 0:
+            direction = direction.normalize()
+        movement = direction * self.speed * dt
+        self._move_axis(movement.x, "x", maze)
+        self._move_axis(movement.y, "y", maze)
+
+
+class Pugot(ChargerEnemy):
+    RADIUS = 18
+    SPEED = 130
+    HEALTH = 5
+    DETECTION_RADIUS = 250
+    WINDUP_DURATION = 0.40
+    CHARGE_DURATION = 0.40
+    RECOVERY_DURATION = 0.70
+    COLOR = (150, 45, 45)
+    OUTLINE_COLOR = (60, 20, 20)
+
+
+class Manananggal(DivingHoverEnemy):
+    RADIUS = 18
+    SPEED = 120
+    HEALTH = 6
+    DETECTION_RADIUS = 300
+    ATTACK_RADIUS = 10
+    ATTACK_COOLDOWN = 3.0
+    POWER_ATTACK_DAMAGE = 2
+    WINDUP_DURATION = 0.55
+    DIVE_DURATION = 0.40
+    RECOVERY_DURATION = 0.65
+    COLOR = (190, 120, 170)
+    OUTLINE_COLOR = (75, 40, 70)
+
+
+class Siyokoy(ChargerEnemy):
+    RADIUS = 19
+    SPEED = 130
+    HEALTH = 7
+    DETECTION_RADIUS = 280
+    WINDUP_DURATION = 0.28
+    CHARGE_DURATION = 0.45
+    RECOVERY_DURATION = 0.50
+    APPROACH_SPEED_MULTIPLIER = 0.70
+    SURGE_BASE_MULTIPLIER = 0.75
+    SURGE_BONUS_MULTIPLIER = 0.35
+    SURGE_FREQUENCY = 10.0
+    COLOR = (70, 145, 170)
+    OUTLINE_COLOR = (25, 60, 75)
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.surge_phase = 0.0
+
+    def _charge_speed_multiplier(self, dt):
+        self.surge_phase += dt * self.SURGE_FREQUENCY
+        pulse = max(0.0, math.sin(self.surge_phase))
+        return (
+            self.SURGE_BASE_MULTIPLIER
+            + self.SURGE_BONUS_MULTIPLIER * pulse
+        )
+
+
+class Magindara(OrbitEnemy):
+    RADIUS = 17
+    SPEED = 115
+    HEALTH = 7
+    DETECTION_RADIUS = 320
+    COLOR = (90, 180, 150)
+    OUTLINE_COLOR = (30, 75, 65)
+
+
+class Berberoka(AreaAttackEnemy):
+    RADIUS = 22
+    SPEED = 65
+    HEALTH = 9
+    DETECTION_RADIUS = 200
+    APPROACH_SPEED_MULTIPLIER = 1.0
+    ATTACK_RADIUS = 40
+    ATTACK_COOLDOWN = 3.5
+    TELEGRAPH_DURATION = 0.80
+    ATTACK_DURATION = 0.35
+    POWER_ATTACK_DAMAGE = 2
+    COLOR = (110, 125, 80)
+    OUTLINE_COLOR = (45, 55, 30)
+
+    def _move_behavior(self, dt, maze, player):
+        ChaserEnemy._move_behavior(self, dt, maze, player)
+
+
+class Kataw(ChargerEnemy):
+    RADIUS = 21
+    SPEED = 145
+    HEALTH = 10
+    DETECTION_RADIUS = 300
+    WINDUP_DURATION = 0.70
+    CHARGE_DURATION = 0.45
+    RECOVERY_DURATION = 0.85
+    ATTACK_RADIUS = 6
+    ATTACK_COOLDOWN = 3.2
+    POWER_ATTACK_DAMAGE = 2
+    COLOR = (155, 105, 70)
+    OUTLINE_COLOR = (60, 40, 25)
