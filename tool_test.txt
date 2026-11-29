@@ -1,1 +1,0 @@
-OpenCode file-write test passed.
