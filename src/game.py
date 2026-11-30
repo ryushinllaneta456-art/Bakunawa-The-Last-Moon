@@ -8,13 +8,17 @@ from src.boss import (
     MinokawaBoss,
     TikbalangBoss,
 )
+from src.combat import perform_basic_attack
 from src.enemies import Kapre, Tikbalang
+from src.enemy_attacks import resolve_attack_hits
 from src.items import HeartShard, MoonShard
 from src.levels import LEVELS, ExitGate, LevelManager
 from src.maze import Maze
 from src.player import Player
 from src.projectiles import MoonBlast
+from src.run_state import RunState
 from src.ui import HUD
+from src.weapons import WEAPON_BY_ID, WEAPONS
 
 
 class Game:
@@ -49,6 +53,10 @@ class Game:
     MOON_BLAST_COOLDOWN = 0.25
     NEXT_PHASE_KEY = pygame.K_q
     LUNAR_SHIFT_KEY = pygame.K_SPACE
+    WEAPON_SELECT_LEFT_KEYS = (pygame.K_LEFT, pygame.K_a)
+    WEAPON_SELECT_RIGHT_KEYS = (pygame.K_RIGHT, pygame.K_d)
+    WEAPON_SELECT_CONFIRM_KEY = pygame.K_RETURN
+    WEAPON_SELECT_CANCEL_KEY = pygame.K_ESCAPE
     LUNAR_SHIFT_DURATION = settings.BASE_LUNAR_SHIFT_DURATION
     LUNAR_SHIFT_COOLDOWN = settings.BASE_LUNAR_SHIFT_COOLDOWN
     LUNAR_PHASES = (
@@ -93,6 +101,9 @@ class Game:
         self.player = Player()
         self.hud = HUD()
         self.level_manager = LevelManager(LEVELS)
+        self.run_state = RunState()
+        self.weapon_selection_active = False
+        self.weapon_selection_index = 0
         self._load_level()
 
     def _start_tile(self):
@@ -487,7 +498,8 @@ class Game:
 
     def _gameplay_blocked(self):
         return (
-            self.game_over
+            self.weapon_selection_active
+            or self.game_over
             or self.level_complete
             or self.game_complete
             or self.upgrade_menu_open
@@ -521,6 +533,81 @@ class Game:
         self.boss_defeated = False
         self._load_level(self.level_manager.current, show_notice=True)
         return True
+
+    @property
+    def selected_weapon_id(self):
+        return self.run_state.selected_weapon_id
+
+    @property
+    def selected_weapon(self):
+        return self.run_state.selected_weapon
+
+    def show_weapon_selection(self):
+        """Open the pre-run weapon selection screen."""
+
+        self.weapon_selection_active = True
+        self.weapon_selection_index = 0
+        self.upgrade_menu_open = False
+        return True
+
+    def _selected_weapon_definition(self):
+        if not 0 <= self.weapon_selection_index < len(WEAPONS):
+            return None
+        return WEAPONS[self.weapon_selection_index]
+
+    def _move_weapon_selection(self, direction):
+        if not self.weapon_selection_active:
+            return False
+        self.weapon_selection_index = (
+            self.weapon_selection_index + direction
+        ) % len(WEAPONS)
+        return True
+
+    def request_weapon_change(self, weapon_id):
+        """Select a weapon during selection; refuse changes during a run."""
+
+        if not self.weapon_selection_active:
+            return False
+        if weapon_id not in WEAPON_BY_ID:
+            return False
+        for index, weapon in enumerate(WEAPONS):
+            if weapon.weapon_id == weapon_id:
+                self.weapon_selection_index = index
+                return True
+        return False
+
+    def _cancel_weapon_selection(self):
+        """ESC is a no-op here because there is no safe previous menu."""
+
+        if not self.weapon_selection_active:
+            return False
+        return False
+
+    def _confirm_weapon_selection(self):
+        weapon = self._selected_weapon_definition()
+        if not self.weapon_selection_active or weapon is None:
+            return False
+
+        self.run_state = RunState()
+        if not self.run_state.select_weapon(weapon.weapon_id):
+            return False
+
+        self.weapon_selection_active = False
+        self._start_new_game()
+        return True
+
+    def _handle_weapon_selection_event(self, event):
+        if event.type != pygame.KEYDOWN:
+            return False
+        if event.key in self.WEAPON_SELECT_LEFT_KEYS:
+            return self._move_weapon_selection(-1)
+        if event.key in self.WEAPON_SELECT_RIGHT_KEYS:
+            return self._move_weapon_selection(1)
+        if event.key == self.WEAPON_SELECT_CONFIRM_KEY:
+            return self._confirm_weapon_selection()
+        if event.key == self.WEAPON_SELECT_CANCEL_KEY:
+            return self._cancel_weapon_selection()
+        return False
 
     def _start_new_game(self):
         self.level_manager.reset()
@@ -590,29 +677,56 @@ class Game:
             self.message = None
             self.message_timer = 0.0
 
-    def _check_enemy_contact(self):
+    def _resolve_enemy_attack_hits(self):
+        """Apply damage only from active enemy/boss attack hit areas."""
+
         if (self._gameplay_blocked()
+                or self.active_lunar_phase == "Full Moon"
                 or self.player.health <= 0):
             return False
 
         for enemy in self._combatants():
-            if isinstance(enemy, Boss):
-                hit = enemy.hits_player(self.player)
-            else:
-                dx = self.player.position.x - enemy.position.x
-                dy = self.player.position.y - enemy.position.y
-                attack_bonus = (
-                    0.0 if enemy.attack_radius is None
-                    else max(0.0, enemy.attack_radius)
-                )
-                reach = self.player.radius + enemy.radius + attack_bonus
-                hit = dx * dx + dy * dy <= reach * reach
-            if hit:
-                return self.damage_player(enemy.current_contact_damage)
-
+            hits = enemy.get_attack_hits(self.player, self.maze)
+            if not hits:
+                continue
+            if resolve_attack_hits(
+                    hits, self.player, self.maze, self.damage_player):
+                return True
         return False
 
+    def _check_enemy_contact(self):
+        """Legacy hook retained for compatibility; now active-attacks only."""
+
+        return self._resolve_enemy_attack_hits()
+
+    def _perform_basic_attack(self):
+        """Execute the selected weapon's basic attack for the J key."""
+
+        if self._gameplay_blocked() or self.attack_cooldown > 0:
+            return False
+
+        weapon = self.selected_weapon
+        if weapon is None:
+            return False
+
+        result = perform_basic_attack(
+            player=self.player,
+            targets=self._combatants(),
+            weapon=weapon,
+            maze=self.maze,
+            damage_resolver=self._damage_enemy,
+            rank=self.player.upgrade_ranks.get("combat", 0),
+        )
+        if result.weapon_id is None:
+            return False
+
+        self.projectiles.extend(result.projectiles)
+        self.attack_cooldown = max(0.0, float(result.cooldown))
+        return True
+
     def _fire_moon_blast(self):
+        """Legacy compatibility helper; J no longer calls this during play."""
+
         if self._gameplay_blocked() or self.attack_cooldown > 0:
             return False
 
@@ -660,8 +774,10 @@ class Game:
         for enemy in self.enemies:
             if enemy.is_alive:
                 enemy.update(dt, self.maze, detection_target)
+                enemy.tick_attack_visuals(dt)
         if self.boss is not None:
             self.boss.update(dt, self.maze, detection_target)
+            self.boss.tick_attack_visuals(dt)
 
     def _update_shards(self):
         if (self.game_over or self.level_complete
@@ -701,6 +817,15 @@ class Game:
             self._show_message(self._locked_message(), 2.0)
 
     def _draw(self):
+        if self.weapon_selection_active:
+            self.hud.draw_weapon_selection(
+                self.screen,
+                WEAPONS,
+                self.weapon_selection_index,
+            )
+            pygame.display.flip()
+            return
+
         self.screen.fill((30, 30, 30))
         self.maze.draw(self.screen)
         for shard in self.shards:
@@ -779,8 +904,12 @@ class Game:
             for event in pygame.event.get():
                 if event.type == pygame.QUIT:
                     running = False
-                elif (event.type == pygame.KEYDOWN
-                      and event.key == self.UPGRADE_MENU_KEY):
+                    break
+                if self.weapon_selection_active:
+                    self._handle_weapon_selection_event(event)
+                    continue
+                if (event.type == pygame.KEYDOWN
+                    and event.key == self.UPGRADE_MENU_KEY):
                     self._toggle_upgrade_menu()
                 elif (event.type == pygame.KEYDOWN
                       and self.upgrade_menu_open
@@ -797,7 +926,7 @@ class Game:
                     if self.level_complete:
                         self._advance_level()
                     elif self.game_complete:
-                        self._start_new_game()
+                        self.show_weapon_selection()
                 elif (event.type == pygame.KEYDOWN
                       and event.key == self.NEXT_PHASE_KEY
                       and not self._gameplay_blocked()):
@@ -809,7 +938,7 @@ class Game:
                 elif (event.type == pygame.KEYDOWN
                       and event.key == self.ATTACK_KEY
                       and not self._gameplay_blocked()):
-                    self._fire_moon_blast()
+                    self._perform_basic_attack()
 
             dt = self.clock.tick(settings.FPS) / 1000
             self._check_game_over()
@@ -822,7 +951,7 @@ class Game:
                 )
                 self._update_combatants(dt, detection_target)
                 self._update_projectiles(dt)
-                self._check_enemy_contact()
+                self._resolve_enemy_attack_hits()
 
                 if not self._gameplay_blocked():
                     self._update_shards()

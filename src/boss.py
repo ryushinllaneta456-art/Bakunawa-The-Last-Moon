@@ -4,6 +4,7 @@ from collections import deque
 import pygame
 
 from src.enemies import Enemy
+from src.enemy_attacks import AttackHit
 
 
 class Boss(Enemy):
@@ -119,13 +120,35 @@ class Boss(Enemy):
         return reach + max(0.0, self.attack_radius or 0.0)
 
     def hits_player(self, player):
-        """Default boss collision check; preserves Tikbalang behavior."""
-        if player is None or not self.is_engaged:
+        """Active-window hit check; idle/pursuit/recovery never hit."""
+        if (player is None or not self.is_engaged
+                or not self.attack_active or self.attack_hit_registered):
             return False
         dx = player.position.x - self.position.x
         dy = player.position.y - self.position.y
         reach = self.contact_reach(player.radius)
-        return dx * dx + dy * dy <= reach * reach
+        if dx * dx + dy * dy > reach * reach:
+            return False
+        self.attack_hit_registered = True
+        self.last_attack_origin = self.position.copy()
+        return True
+
+    def get_attack_hits(self, player, maze=None):
+        """Wrap an already-validated active boss hit as an AttackHit."""
+
+        if player is None or not self.is_engaged or not self.attack_active:
+            return []
+        if not self.hits_player(player):
+            return []
+        origin = getattr(self, "last_attack_origin", self.position)
+        return [AttackHit(
+            source=self,
+            damage=self.current_contact_damage,
+            center=origin.copy(),
+            radius=0.0,
+            origin=origin.copy(),
+            matches=lambda target, tilemap: True,
+        )]
 
     def draw(self, screen):
         if not self.is_alive or self.state == self.STATE_DEFEATED:
@@ -133,6 +156,19 @@ class Boss(Enemy):
         if self.active:
             self._draw_telegraphs(screen)
         self.draw_body(screen)
+        if self.attack_recovery_timer > 0:
+            center = (round(self.position.x), round(self.position.y))
+            pygame.draw.circle(
+                screen,
+                self.RECOVERY_COLOR,
+                center,
+                min(
+                    max(self.radius + 5,
+                        int(getattr(self, "attack_radius", 0) or 0)),
+                    self.radius + 40,
+                ),
+                1,
+            )
 
     def draw_body(self, screen):
         center = (round(self.position.x), round(self.position.y))
@@ -154,6 +190,9 @@ class Boss(Enemy):
         self.attack_active = False
         self.attack_active_timer = 0.0
         self.telegraph_timer = 0.0
+        self.attack_hit_registered = False
+        self.attack_recovery_timer = 0.0
+        self.last_attack_origin = self.position.copy()
         self.attack_radius = (
             self.radius if self.ATTACK_RADIUS is None
             else self.ATTACK_RADIUS
@@ -173,6 +212,9 @@ class Boss(Enemy):
     def _enter_state(self, state, duration=0.0):
         self.state = state
         self.state_timer = max(0.0, duration)
+        if "recover" in state or state == getattr(
+                self, "STATE_PHASE_SHIFT", None):
+            self._begin_recovery_visual(min(0.35, max(0.0, duration)))
 
     def _tick_cooldowns(self, dt):
         for key in list(self.cooldowns):
@@ -633,6 +675,7 @@ class BungisngisBoss(Boss):
                 return False
             if self._circle_hits(player, self.position, self.SMASH_RADIUS):
                 self.smash_hit_registered = True
+                self.last_attack_origin = self.position.copy()
                 return True
             return False
 
@@ -644,6 +687,7 @@ class BungisngisBoss(Boss):
                         player, self.rock_position, self.ROCK_IMPACT_RADIUS
                     )):
                 self.rock_hit_registered = True
+                self.last_attack_origin = self.rock_position.copy()
                 return True
             return False
 
@@ -652,10 +696,11 @@ class BungisngisBoss(Boss):
                 return False
             if self._ring_hits(player):
                 self.shockwave_hit_registered = True
+                self.last_attack_origin = self.position.copy()
                 return True
             return False
 
-        return super().hits_player(player)
+        return False
 
     def _update_state(self, dt, maze, player):
         self.attack_spacing_timer = max(
@@ -1139,6 +1184,7 @@ class BatibatBoss(Boss):
                 return False
             if self._circle_hits(player, self.position, self.SLAM_RADIUS):
                 self.slam_hit_registered = True
+                self.last_attack_origin = self.position.copy()
                 return True
             return False
 
@@ -1147,6 +1193,7 @@ class BatibatBoss(Boss):
                 return False
             if self._ring_hits(player):
                 self.pulse_hit_registered = True
+                self.last_attack_origin = self.position.copy()
                 return True
             return False
 
@@ -1155,11 +1202,26 @@ class BatibatBoss(Boss):
                 return False
             if self._circle_hits(player, self.position, self.SLEEP_RADIUS):
                 self.sleep_hit_registered = True
+                self.last_attack_origin = self.position.copy()
                 player.apply_sleep(self.SLEEP_DURATION)
                 return False
             return False
 
-        return super().hits_player(player)
+        return False
+
+    def get_attack_hits(self, player, maze=None):
+        """Sleep is a status hit; other attacks use the standard resolver."""
+
+        if (self.state == self.STATE_SLEEP and player is not None
+                and self.is_engaged and self.attack_active
+                and not self.sleep_hit_registered
+                and self._circle_hits(
+                    player, self.position, self.SLEEP_RADIUS)):
+            self.sleep_hit_registered = True
+            self.last_attack_origin = self.position.copy()
+            player.apply_sleep(self.SLEEP_DURATION)
+            return []
+        return super().get_attack_hits(player, maze)
 
     def _update_state(self, dt, maze, player):
         self.attack_spacing_timer = max(
@@ -1586,6 +1648,7 @@ class MinokawaBoss(Boss):
             if self._circle_hits(
                     player, self.position, self.DIVE_IMPACT_RADIUS):
                 self.dive_hit_registered = True
+                self.last_attack_origin = self.position.copy()
                 return True
             return False
 
@@ -1596,6 +1659,7 @@ class MinokawaBoss(Boss):
                 reach = self.FEATHER_RADIUS + player.radius
                 if self._circle_hits(player, feather["position"], reach):
                     feather["hit_registered"] = True
+                    self.last_attack_origin = feather["position"].copy()
                     return True
             return False
 
@@ -1604,10 +1668,11 @@ class MinokawaBoss(Boss):
                 return False
             if self._lane_hits(player):
                 self.eclipse_hit_registered = True
+                self.last_attack_origin = self.eclipse_origin.copy()
                 return True
             return False
 
-        return super().hits_player(player)
+        return False
 
     def _update_state(self, dt, maze, player):
         self.attack_spacing_timer = max(
@@ -2792,6 +2857,7 @@ class BakunawaBoss(Boss):
             reach = self.radius + player.radius + self.COIL_ATTACK_RADIUS
             if self._circle_hits(player, self.position, reach):
                 self.coil_hit_registered = True
+                self.last_attack_origin = self.position.copy()
                 return True
             return False
 
@@ -2807,12 +2873,16 @@ class BakunawaBoss(Boss):
                     self._bite_impact_radius(),
             ):
                 self.bite_hit_flags[self.bite_index] = True
+                self.last_attack_origin = (
+                    self.bite_targets[self.bite_index].copy()
+                )
                 return True
             return False
 
         if state == self.STATE_TIDE:
             if not self._ring_hits(player):
                 return False
+            self.last_attack_origin = self.tide_origin.copy()
             if self.phase_two:
                 if self._tide_pass() == 0:
                     if self.tide_inbound_hit:
@@ -2833,12 +2903,11 @@ class BakunawaBoss(Boss):
                 return False
             if self._eclipse_hits(player):
                 self.eclipse_hit_registered = True
+                self.last_attack_origin = self.eclipse_origin.copy()
                 return True
             return False
 
-        if state != Boss.STATE_PURSUIT:
-            return False
-        return super().hits_player(player)
+        return False
 
     # --- state machine ------------------------------------------------------
 

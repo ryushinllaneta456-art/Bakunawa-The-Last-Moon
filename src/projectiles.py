@@ -88,3 +88,13 @@ class MoonBlast:
         center = (round(self.position.x), round(self.position.y))
         pygame.draw.circle(screen, self.OUTLINE_COLOR, center, self.radius + 2)
         pygame.draw.circle(screen, self.COLOR, center, self.radius)
+
+
+class MoonArrow(MoonBlast):
+    """Lunar Bow basic projectile; inherits wall and hit collision rules."""
+
+    SPEED = 520
+    RADIUS = 5
+    LIFETIME = 1.0
+    COLOR = (190, 225, 255)
+    OUTLINE_COLOR = (120, 170, 235)

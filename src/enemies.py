@@ -2,6 +2,8 @@ import math
 
 import pygame
 
+from src.enemy_attacks import AttackHit
+
 
 class Enemy:
     RADIUS = 18
@@ -15,8 +17,13 @@ class Enemy:
     POWER_ATTACK_DAMAGE = None
     TELEGRAPH_COLOR = (255, 130, 130)
     ATTACK_COLOR = (255, 225, 140)
+    RECOVERY_COLOR = (165, 175, 190)
     COLOR = (200, 200, 200)
     OUTLINE_COLOR = (0, 0, 0)
+    MELEE_WINDUP = 0.30
+    MELEE_ACTIVE = 0.18
+    MELEE_RECOVERY = 0.35
+    ATTACK_TRIGGER_RADIUS = None
 
     def __init__(self, x, y, radius=None, speed=None, health=None,
                  detection_radius=None, xp_value=None, contact_damage=None,
@@ -47,6 +54,9 @@ class Enemy:
         self.attack_active = False
         self.attack_active_timer = 0.0
         self.telegraph_timer = 0.0
+        self.attack_hit_registered = False
+        self.attack_recovery_timer = 0.0
+        self.melee_state = "idle"
 
     @property
     def is_alive(self):
@@ -57,6 +67,95 @@ class Enemy:
         if self.attack_active and self.POWER_ATTACK_DAMAGE is not None:
             return self.POWER_ATTACK_DAMAGE
         return self.contact_damage
+
+    @property
+    def current_attack_damage(self):
+        return self.current_contact_damage
+
+    @property
+    def melee_trigger_radius(self):
+        configured = getattr(self, "ATTACK_TRIGGER_RADIUS", None)
+        if configured is not None:
+            return max(0.0, float(configured))
+        return float(self.radius) + 20.0
+
+    def _player_within_attack_trigger(self, player):
+        if player is None:
+            return False
+        dx = player.position.x - self.position.x
+        dy = player.position.y - self.position.y
+        reach = self.melee_trigger_radius
+        return dx * dx + dy * dy <= reach * reach
+
+    def _register_attack_hit(self):
+        self.attack_hit_registered = True
+
+    def _begin_recovery_visual(self, duration=0.25):
+        self.attack_recovery_timer = max(
+            self.attack_recovery_timer, max(0.0, duration)
+        )
+
+    def tick_attack_visuals(self, dt):
+        if self.attack_recovery_timer > 0:
+            self.attack_recovery_timer = max(
+                0.0, self.attack_recovery_timer - max(0.0, dt)
+            )
+
+    def get_attack_hits(self, player, maze=None):
+        """Return active melee hit areas; never called while idle/patrolling."""
+
+        if (not self.is_alive or not self.attack_active
+                or self.attack_hit_registered or player is None):
+            return []
+        damage = self.current_attack_damage
+        if damage <= 0:
+            return []
+        extra = max(0.0, self.attack_radius or 0.0)
+        reach = self.radius + player.radius + extra
+        return [AttackHit(
+            source=self,
+            damage=damage,
+            center=self.position.copy(),
+            radius=reach,
+            origin=self.position.copy(),
+            register=self._register_attack_hit,
+        )]
+
+    def _update_melee_attack(self, dt, player, can_attack=True):
+        """Drive a simple windup/active/recovery cycle for chase-style enemies."""
+
+        if not self.is_alive or dt <= 0:
+            return False
+
+        if self.melee_state == "recover":
+            self.attack_recovery_timer = max(
+                0.0, self.attack_recovery_timer - dt
+            )
+            if self.attack_recovery_timer <= 0:
+                self.melee_state = "idle"
+                self.attack_recovery_timer = 0.0
+            return False
+
+        if self.attack_active:
+            ended = self._update_active_attack(dt, self.attack_cooldown)
+            if ended:
+                self.melee_state = "recover"
+                self._begin_recovery_visual(self.MELEE_RECOVERY)
+            return ended
+
+        if self.telegraph_timer > 0:
+            started = self._update_telegraph(dt, self.MELEE_ACTIVE)
+            if started:
+                self.melee_state = "active"
+            return started
+
+        self.attack_timer = max(0.0, self.attack_timer - dt)
+        if (can_attack and self.attack_timer == 0.0
+                and self._player_within_attack_trigger(player)):
+            self.melee_state = "windup"
+            self._begin_telegraph(self.MELEE_WINDUP)
+            return True
+        return False
 
     def take_damage(self, amount=1):
         if not self.is_alive or amount <= 0:
@@ -79,6 +178,8 @@ class Enemy:
         self.telegraph_timer = max(0.0, duration)
         self.attack_active = False
         self.attack_active_timer = 0.0
+        self.attack_hit_registered = False
+        self.attack_recovery_timer = 0.0
 
     def _update_telegraph(self, dt, active_duration):
         if self.telegraph_timer <= 0:
@@ -87,6 +188,7 @@ class Enemy:
         if self.telegraph_timer == 0.0:
             self.attack_active = True
             self.attack_active_timer = max(0.0, active_duration)
+            self.attack_hit_registered = False
             return True
         return False
 
@@ -97,6 +199,7 @@ class Enemy:
         if self.attack_active_timer == 0.0:
             self.attack_active = False
             self.attack_timer = max(0.0, cooldown)
+            self._begin_recovery_visual(0.25)
             return True
         return False
 
@@ -146,6 +249,8 @@ class Enemy:
             pygame.draw.circle(screen, self.TELEGRAPH_COLOR, center, radius, 2)
         elif self.attack_active:
             pygame.draw.circle(screen, self.ATTACK_COLOR, center, radius, 3)
+        elif self.attack_recovery_timer > 0:
+            pygame.draw.circle(screen, self.RECOVERY_COLOR, center, radius, 1)
 
     def draw(self, screen):
         center = (round(self.position.x), round(self.position.y))
@@ -191,6 +296,7 @@ class ChaserEnemy(Enemy):
             return
         if dt <= 0:
             return
+        self._update_melee_attack(dt, player, player is not None)
         self._move_behavior(dt, maze, player)
 
 
@@ -239,6 +345,8 @@ class PatrolEnemy(Enemy):
 
         if not self.patrol_points or dt <= 0:
             return
+
+        self._update_melee_attack(dt, player, player is not None)
 
         target = self.patrol_points[self.patrol_index]
         offset = pygame.Vector2(
@@ -438,6 +546,7 @@ class HoverEnemy(Enemy):
             return
         if dt <= 0:
             return
+        self._update_melee_attack(dt, player, player is not None)
         self.hover_phase += dt * self.HOVER_FREQUENCY
         self._move_hover(dt, maze, player)
 
@@ -756,6 +865,7 @@ class OrbitEnemy(Enemy):
         if dt <= 0:
             return
 
+        self._update_melee_attack(dt, player, player is not None)
         self.orbit_phase += dt * self.HOVER_FREQUENCY
         if player is None:
             self.chasing = False
@@ -818,6 +928,7 @@ class Tikbalang(Enemy):
             self.chasing = False
             return
 
+        self._update_melee_attack(dt, player, True)
         offset = pygame.Vector2(
             player.position.x - self.position.x,
             player.position.y - self.position.y,
@@ -881,6 +992,7 @@ class Tikbalang(Enemy):
             (x + r // 3, y - r // 4),
             max(2, r // 6),
         )
+        self._draw_attack_indicator(screen)
 
 
 class Kapre(PatrolEnemy):
@@ -935,6 +1047,7 @@ class Kapre(PatrolEnemy):
             (x + r // 3, y - r // 4),
             max(2, r // 6),
         )
+        self._draw_attack_indicator(screen)
 
 
 class Engkanto(ChaserEnemy):
