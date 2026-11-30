@@ -45,12 +45,27 @@ class HUD:
     BOSS_BAR_WIDTH = 420
     BOSS_BAR_HEIGHT = 16
     BOSS_BAR_TOP = 52
+    WEAPON_SELECT_BG = (12, 16, 24)
+    WEAPON_SELECT_PANEL = (22, 28, 40)
+    WEAPON_SELECTED_PANEL = (38, 54, 76)
+    WEAPON_SELECT_BORDER = (150, 220, 255)
+    WEAPON_SELECT_HIGHLIGHT = (255, 225, 140)
+    WEAPON_SELECT_MUTED = (175, 190, 210)
+    WEAPON_SELECT_INSTRUCTION = (150, 255, 180)
+    WEAPON_SELECT_FONT_SIZE = 24
+    WEAPON_SELECT_SMALL_FONT_SIZE = 20
 
     def __init__(self):
         pygame.font.init()
         self.font = pygame.font.Font(None, self.FONT_SIZE)
         self.big_font = pygame.font.Font(None, self.BIG_FONT_SIZE)
         self.menu_font = pygame.font.Font(None, self.MENU_FONT_SIZE)
+        self.weapon_select_font = pygame.font.Font(
+            None, self.WEAPON_SELECT_FONT_SIZE
+        )
+        self.weapon_select_small_font = pygame.font.Font(
+            None, self.WEAPON_SELECT_SMALL_FONT_SIZE
+        )
 
     def draw(self, screen, collected, total, message=None,
              level_number=None, level_name=None,
@@ -390,4 +405,113 @@ class HUD:
         screen.blit(
             instruction,
             instruction.get_rect(center=(center_x, center_y + 55)),
+        )
+
+    def draw_weapon_selection(self, screen, weapons, selected_index):
+        """Draw the pre-run weapon selection screen."""
+
+        width = screen.get_width()
+        height = screen.get_height()
+        screen.fill(self.WEAPON_SELECT_BG)
+
+        title = self.big_font.render(
+            "Choose Your Weapon", True, self.WEAPON_SELECT_HIGHLIGHT
+        )
+        screen.blit(title, title.get_rect(center=(width // 2, 48)))
+
+        subtitle = self.weapon_select_font.render(
+            "Bakunawa: The Last Moon", True, self.TEXT_COLOR
+        )
+        screen.blit(subtitle, subtitle.get_rect(center=(width // 2, 98)))
+
+        if not weapons:
+            return
+
+        selected_index = max(0, min(selected_index, len(weapons) - 1))
+        card_width = 560
+        card_height = 150
+        left_x = 80
+        top_y = 140
+        gap_x = 40
+        gap_y = 20
+
+        for index, weapon in enumerate(weapons):
+            column = index % 2
+            row = index // 2
+            x = left_x + column * (card_width + gap_x)
+            y = top_y + row * (card_height + gap_y)
+            is_selected = index == selected_index
+            rect = pygame.Rect(x, y, card_width, card_height)
+
+            background = (
+                self.WEAPON_SELECTED_PANEL
+                if is_selected else self.WEAPON_SELECT_PANEL
+            )
+            border_color = (
+                self.WEAPON_SELECT_HIGHLIGHT
+                if is_selected else self.WEAPON_SELECT_BORDER
+            )
+            border_width = 3 if is_selected else 1
+            pygame.draw.rect(screen, background, rect)
+            pygame.draw.rect(screen, border_color, rect, border_width)
+
+            marker = "> " if is_selected else "  "
+            name_color = (
+                self.WEAPON_SELECT_HIGHLIGHT
+                if is_selected else self.TEXT_COLOR
+            )
+            name = self.weapon_select_font.render(
+                f"{marker}{weapon.display_name}", True, name_color
+            )
+            basic = self.weapon_select_small_font.render(
+                f"Basic Attack: {weapon.basic_attack_name}",
+                True,
+                self.TEXT_COLOR,
+            )
+            attack_type = self.weapon_select_small_font.render(
+                f"Type: {weapon.attack_type.title()}",
+                True,
+                self.WEAPON_SELECT_MUTED,
+            )
+            description = self.weapon_select_small_font.render(
+                weapon.description, True, self.WEAPON_SELECT_MUTED
+            )
+
+            screen.blit(name, (x + 18, y + 14))
+            screen.blit(basic, (x + 18, y + 52))
+            screen.blit(attack_type, (x + 18, y + 80))
+            screen.blit(description, (x + 18, y + 108))
+
+        selected = weapons[selected_index]
+        details_rect = pygame.Rect(
+            left_x, 490, card_width * 2 + gap_x, 140
+        )
+        pygame.draw.rect(screen, self.WEAPON_SELECT_PANEL, details_rect)
+        pygame.draw.rect(
+            screen, self.WEAPON_SELECT_HIGHLIGHT, details_rect, 2
+        )
+
+        details = [
+            f"Selected: {selected.display_name}",
+            f"Description: {selected.description}",
+            f"Basic Attack: {selected.basic_attack_name}",
+            "Press ENTER to confirm and begin Level 1.",
+        ]
+        for line_index, line in enumerate(details):
+            color = (
+                self.WEAPON_SELECT_INSTRUCTION
+                if line_index == len(details) - 1 else self.TEXT_COLOR
+            )
+            text = self.weapon_select_font.render(line, True, color)
+            screen.blit(text, (left_x + 20, 506 + line_index * 30))
+
+        controls = self.weapon_select_small_font.render(
+            "LEFT/RIGHT or A/D: change selection    "
+            "ENTER: confirm    ESC: back (unavailable at launch)",
+            True,
+            self.WEAPON_SELECT_MUTED,
+        )
+        screen.blit(
+            controls,
+            controls.get_rect(center=(width // 2, height - 24)),
         )
