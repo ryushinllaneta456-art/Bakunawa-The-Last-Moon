@@ -1,4 +1,5 @@
 import math
+from collections import deque
 
 import pygame
 
@@ -2089,4 +2090,1201 @@ class MinokawaBoss(Boss):
             self.OUTLINE_COLOR,
             (x + r // 4, y - r // 3),
             max(2, r // 20),
+        )
+
+
+class BakunawaBoss(Boss):
+    """Level 5 final boss with configuration-space navigation and two phases."""
+
+    BOSS_NAME = "Bakunawa, the Moon-Eater"
+
+    STATE_COIL_WINDUP = "bakunawa_coil_windup"
+    STATE_COIL = "bakunawa_coil"
+    STATE_COIL_RECOVER = "bakunawa_coil_recover"
+    STATE_BITE_WINDUP = "bakunawa_bite_windup"
+    STATE_BITE = "bakunawa_bite"
+    STATE_BITE_RECOVER = "bakunawa_bite_recover"
+    STATE_TIDE_WINDUP = "bakunawa_tide_windup"
+    STATE_TIDE = "bakunawa_tide"
+    STATE_TIDE_RECOVER = "bakunawa_tide_recover"
+    STATE_ECLIPSE_WINDUP = "bakunawa_eclipse_windup"
+    STATE_ECLIPSE = "bakunawa_eclipse"
+    STATE_ECLIPSE_RECOVER = "bakunawa_eclipse_recover"
+    STATE_PHASE_SHIFT = "bakunawa_phase_shift"
+
+    RADIUS = 36
+    DRAW_RADIUS = 42
+    SPEED = 112
+    HEALTH = 120
+    DETECTION_RADIUS = 520
+    CONTACT_DAMAGE = 1
+    POWER_ATTACK_DAMAGE = 2
+    ATTACK_RADIUS = 0
+    ATTACK_SPACING = 1.0
+    RECOVERY_DURATION = 1.0
+    INITIAL_COOLDOWNS = {
+        "coil": 1.0,
+        "bite": 1.5,
+        "tide": 2.4,
+        "eclipse": 2.0,
+    }
+
+    PHASE_TWO_HEALTH = 60
+    PHASE_TWO_SPEED = 132
+    PHASE_TWO_COOLDOWN_SCALE = 0.75
+    PHASE_TRANSITION = 0.90
+    PHASE_TWO_INITIAL_COOLDOWNS = {
+        "coil": 0.8,
+        "bite": 1.4,
+        "tide": 2.4,
+        "eclipse": 2.0,
+    }
+
+    COIL_WINDUP = 0.80
+    COIL_ACTIVE = 0.55
+    COIL_RECOVER = 1.00
+    COIL_COOLDOWN = 4.2
+    COIL_SPEED = 315
+    COIL_PHASE_TWO_SPEED = 365
+    COIL_DAMAGE = 2
+    COIL_ATTACK_RADIUS = 12
+    COIL_STAGE_DISTANCE = 170
+    COIL_MAX_DISTANCE = 300
+    COIL_TELEGRAPH_LENGTH = 220
+
+    BITE_WINDUP = 0.85
+    BITE_ACTIVE = 0.75
+    BITE_PHASE_TWO_ACTIVE = 0.95
+    BITE_RECOVER = 1.05
+    BITE_COOLDOWN = 4.8
+    BITE_DAMAGE = 2
+    BITE_IMPACTS = 3
+    BITE_PHASE_TWO_IMPACTS = 5
+    BITE_IMPACT_RADIUS = 58
+    BITE_PHASE_TWO_IMPACT_RADIUS = 62
+    BITE_SPREAD = 52
+
+    TIDE_WINDUP = 0.95
+    TIDE_ACTIVE = 0.90
+    TIDE_RECOVER = 1.15
+    TIDE_COOLDOWN = 6.2
+    TIDE_DAMAGE = 1
+    TIDE_PHASE_TWO_DAMAGE = 2
+    TIDE_MAX_RADIUS = 250
+    TIDE_PHASE_TWO_MAX_RADIUS = 285
+    TIDE_INNER_RADIUS = 70
+    TIDE_BAND = 36
+
+    ECLIPSE_WINDUP = 1.25
+    ECLIPSE_ACTIVE = 0.45
+    ECLIPSE_RECOVER = 1.20
+    ECLIPSE_COOLDOWN = 7.0
+    ECLIPSE_DAMAGE = 2
+    ECLIPSE_RADIUS = 215
+    ECLIPSE_SAFE_HALF_ANGLE = 0.85
+    ECLIPSE_SAFE_OFFSET = 1.8
+
+    NAV_STEP = 8
+    NAV_REPATH_DISTANCE = 48
+    NAV_REPATH_INTERVAL = 0.30
+    NAV_WAYPOINT_REACH = 7
+    NAV_STALL_LIMIT = 10
+    NAV_SEARCH_RINGS = 20
+
+    ATTACK_PRIORITY = ("coil", "eclipse", "bite", "tide")
+
+    WINDUP_RECOVERY = {
+        STATE_COIL_WINDUP: STATE_COIL_RECOVER,
+        STATE_BITE_WINDUP: STATE_BITE_RECOVER,
+        STATE_TIDE_WINDUP: STATE_TIDE_RECOVER,
+        STATE_ECLIPSE_WINDUP: STATE_ECLIPSE_RECOVER,
+    }
+    ACTIVE_RECOVERY = {
+        STATE_COIL: STATE_COIL_RECOVER,
+        STATE_BITE: STATE_BITE_RECOVER,
+        STATE_TIDE: STATE_TIDE_RECOVER,
+        STATE_ECLIPSE: STATE_ECLIPSE_RECOVER,
+    }
+    RECOVERY_TO_PURSUIT = {
+        STATE_COIL_RECOVER: Boss.STATE_PURSUIT,
+        STATE_BITE_RECOVER: Boss.STATE_PURSUIT,
+        STATE_TIDE_RECOVER: Boss.STATE_PURSUIT,
+        STATE_ECLIPSE_RECOVER: Boss.STATE_PURSUIT,
+        STATE_PHASE_SHIFT: Boss.STATE_PURSUIT,
+    }
+    ATTACK_KEYS = {
+        STATE_COIL: "coil",
+        STATE_BITE: "bite",
+        STATE_TIDE: "tide",
+        STATE_ECLIPSE: "eclipse",
+    }
+    COOLDOWN_ATTRS = {
+        STATE_COIL: "COIL_COOLDOWN",
+        STATE_BITE: "BITE_COOLDOWN",
+        STATE_TIDE: "TIDE_COOLDOWN",
+        STATE_ECLIPSE: "ECLIPSE_COOLDOWN",
+    }
+
+    NON_DAMAGE_STATES = frozenset({
+        STATE_COIL_WINDUP,
+        STATE_COIL_RECOVER,
+        STATE_BITE_WINDUP,
+        STATE_BITE_RECOVER,
+        STATE_TIDE_WINDUP,
+        STATE_TIDE_RECOVER,
+        STATE_ECLIPSE_WINDUP,
+        STATE_ECLIPSE_RECOVER,
+        STATE_PHASE_SHIFT,
+    })
+
+    TELEGRAPH_COLOR = (255, 105, 120)
+    ATTACK_COLOR = (255, 235, 160)
+    COIL_TELEGRAPH_COLOR = (255, 145, 90)
+    COIL_COLOR = (255, 215, 120)
+    BITE_TELEGRAPH_COLOR = (155, 195, 255)
+    BITE_COLOR = (225, 240, 255)
+    TIDE_TELEGRAPH_COLOR = (100, 210, 235)
+    TIDE_COLOR = (150, 240, 255)
+    ECLIPSE_DANGER_TELEGRAPH = (190, 110, 255)
+    ECLIPSE_DANGER_COLOR = (225, 150, 255)
+    ECLIPSE_SAFE_COLOR = (70, 220, 185)
+    PHASE_SHIFT_COLOR = (255, 245, 210)
+    OUTLINE_COLOR = (20, 12, 32)
+    BODY_COLOR = (78, 34, 72)
+    SCALE_COLOR = (135, 58, 94)
+    BELLY_COLOR = (205, 145, 120)
+    EYE_COLOR = (255, 235, 150)
+    MOUTH_COLOR = (42, 16, 30)
+    PHASE_TWO_OUTLINE_COLOR = (16, 20, 42)
+    PHASE_TWO_BODY_COLOR = (54, 40, 105)
+    PHASE_TWO_SCALE_COLOR = (112, 88, 190)
+    PHASE_TWO_BELLY_COLOR = (190, 160, 235)
+
+    def __init__(self, x, y, name=None, **kwargs):
+        self._nav_maze = None
+        self._nav_grid = None
+        self._nav_cols = 0
+        self._nav_rows = 0
+        self._nav_path = []
+        self._nav_path_index = 0
+        self._nav_goal = None
+        self._nav_repath_timer = 0.0
+        self._nav_stall_frames = 0
+        self.nav_grid_builds = 0
+        self.nav_bfs_count = 0
+        super().__init__(x, y, name=name, **kwargs)
+
+    def _reset_navigation(self):
+        self._nav_path = []
+        self._nav_path_index = 0
+        self._nav_goal = None
+        self._nav_repath_timer = 0.0
+        self._nav_stall_frames = 0
+
+    def _reset_runtime(self):
+        self._reset_navigation()
+        super()._reset_runtime()
+        self.speed = self.SPEED
+        self.phase_two = False
+        self.phase_shift_progress = 0.0
+        self.attack_spacing_timer = 0.0
+
+    def _reset_attack_fields(self):
+        super()._reset_attack_fields()
+        self.coil_target = None
+        self.coil_hit_registered = False
+
+        self.bite_targets = []
+        self.bite_hit_flags = []
+        self.bite_elapsed = 0.0
+        self.bite_index = -1
+
+        self.tide_origin = pygame.Vector2(self.position)
+        self.tide_progress = 0.0
+        self.tide_radius = 0.0
+        self.tide_hit_registered = False
+        self.tide_inbound_hit = False
+        self.tide_outbound_hit = False
+
+        self.eclipse_origin = pygame.Vector2(self.position)
+        self.eclipse_bearing = 0.0
+        self.eclipse_safe_angle = 0.0
+        self.eclipse_hit_registered = False
+        self.phase_shift_progress = 0.0
+
+    def _attack_key_for_state(self, state):
+        return self.ATTACK_KEYS.get(state, "")
+
+    def _cooldown_for_state(self, state):
+        attribute = self.COOLDOWN_ATTRS.get(state)
+        if attribute is None:
+            return 0.0
+        return self._scaled_cooldown(getattr(self, attribute, 0.0))
+
+    def _scaled_cooldown(self, duration):
+        if not self.phase_two:
+            return duration
+        return duration * self.PHASE_TWO_COOLDOWN_SCALE
+
+    def take_damage(self, amount=1):
+        was_alive = self.is_alive
+        applied = super().take_damage(amount)
+        if (applied and was_alive and self.is_alive
+                and not self.phase_two
+                and self.health <= self.PHASE_TWO_HEALTH):
+            self._enter_phase_two()
+        return applied
+
+    def _enter_phase_two(self):
+        if self.phase_two:
+            return
+        self.phase_two = True
+        self.speed = self.PHASE_TWO_SPEED
+        self.cooldowns = dict(self.PHASE_TWO_INITIAL_COOLDOWNS)
+        self._reset_attack_fields()
+        self._reset_navigation()
+        self.phase_shift_progress = 0.0
+        self.chasing = False
+        self._enter_state(self.STATE_PHASE_SHIFT, self.PHASE_TRANSITION)
+
+    # --- configuration-space navigation ------------------------------------
+
+    def _position_hits_wall(self, position, maze, radius=None):
+        if maze is None:
+            return False
+        radius = self.radius if radius is None else radius
+        tile = maze.tile_size
+        left = int((position.x - radius) // tile)
+        right = int((position.x + radius) // tile)
+        top = int((position.y - radius) // tile)
+        bottom = int((position.y + radius) // tile)
+        for row in range(top, bottom + 1):
+            for col in range(left, right + 1):
+                if not maze.is_wall(col, row):
+                    continue
+                wall = pygame.Rect(col * tile, row * tile, tile, tile)
+                closest_x = max(wall.left, min(position.x, wall.right))
+                closest_y = max(wall.top, min(position.y, wall.bottom))
+                dx = position.x - closest_x
+                dy = position.y - closest_y
+                if dx * dx + dy * dy < radius * radius:
+                    return True
+        return False
+
+    def _ensure_nav_grid(self, maze):
+        if maze is None:
+            return None
+        if self._nav_grid is not None and self._nav_maze is maze:
+            return self._nav_grid
+
+        step = self.NAV_STEP
+        cols = (maze.columns * maze.tile_size) // step + 1
+        rows = (maze.row_count * maze.tile_size) // step + 1
+        valid = bytearray(cols * rows)
+        sample = pygame.Vector2()
+        for row in range(rows):
+            sample.y = row * step
+            for col in range(cols):
+                sample.x = col * step
+                if not self._position_hits_wall(sample, maze, self.radius):
+                    valid[row * cols + col] = 1
+
+        self._nav_maze = maze
+        self._nav_grid = valid
+        self._nav_cols = cols
+        self._nav_rows = rows
+        self.nav_grid_builds += 1
+        return valid
+
+    def _nav_cell(self, point):
+        step = self.NAV_STEP
+        col = int(round(point.x / step))
+        row = int(round(point.y / step))
+        if col < 0 or col >= self._nav_cols or row < 0 or row >= self._nav_rows:
+            return None
+        return col, row
+
+    def _valid_nav_cell(self, cell):
+        if cell is None or self._nav_grid is None:
+            return False
+        col, row = cell
+        if col < 0 or col >= self._nav_cols or row < 0 or row >= self._nav_rows:
+            return False
+        return bool(self._nav_grid[row * self._nav_cols + col])
+
+    def _cell_point(self, cell):
+        return pygame.Vector2(
+            cell[0] * self.NAV_STEP,
+            cell[1] * self.NAV_STEP,
+        )
+
+    def _nearest_nav_cell(self, point, maze):
+        if self._ensure_nav_grid(maze) is None:
+            return None
+        center = self._nav_cell(point)
+        if center is None:
+            return None
+        if self._valid_nav_cell(center):
+            return center
+        for ring in range(1, self.NAV_SEARCH_RINGS + 1):
+            for drow in range(-ring, ring + 1):
+                for dcol in range(-ring, ring + 1):
+                    if max(abs(dcol), abs(drow)) != ring:
+                        continue
+                    cell = (center[0] + dcol, center[1] + drow)
+                    if self._valid_nav_cell(cell):
+                        return cell
+        return None
+
+    def _clear_segment(self, start, end, maze):
+        if maze is None:
+            return True
+        distance = (end - start).length()
+        steps = max(1, int(math.ceil(distance / (self.NAV_STEP / 2.0))))
+        offset = end - start
+        for index in range(steps + 1):
+            point = start + offset * (index / steps)
+            if self._position_hits_wall(point, maze, self.radius):
+                return False
+        return True
+
+    def _smooth_path(self, path, maze):
+        if len(path) <= 2:
+            return path
+        smoothed = [path[0]]
+        index = 0
+        while index < len(path) - 1:
+            candidate = len(path) - 1
+            while (candidate > index + 1
+                   and not self._clear_segment(
+                       path[index], path[candidate], maze
+                   )):
+                candidate -= 1
+            smoothed.append(path[candidate])
+            index = candidate
+        return smoothed
+
+    def _find_path(self, start, goal, maze):
+        if self._ensure_nav_grid(maze) is None:
+            return [pygame.Vector2(start), pygame.Vector2(goal)]
+        start_cell = self._nearest_nav_cell(start, maze)
+        goal_cell = self._nearest_nav_cell(goal, maze)
+        if start_cell is None or goal_cell is None:
+            return []
+
+        cols = self._nav_cols
+        start_index = start_cell[1] * cols + start_cell[0]
+        goal_index = goal_cell[1] * cols + goal_cell[0]
+        if start_index == goal_index:
+            return [pygame.Vector2(start), self._cell_point(goal_cell)]
+
+        parents = {start_index: None}
+        queue = deque([start_index])
+        found = False
+        while queue:
+            current = queue.popleft()
+            if current == goal_index:
+                found = True
+                break
+            col = current % cols
+            row = current // cols
+            for next_col, next_row in (
+                    (col + 1, row), (col - 1, row),
+                    (col, row + 1), (col, row - 1)):
+                if (next_col < 0 or next_col >= cols
+                        or next_row < 0 or next_row >= self._nav_rows):
+                    continue
+                next_index = next_row * cols + next_col
+                if not self._nav_grid[next_index] or next_index in parents:
+                    continue
+                parents[next_index] = current
+                queue.append(next_index)
+
+        self.nav_bfs_count += 1
+        if not found:
+            return []
+
+        path = []
+        current = goal_index
+        while current is not None:
+            path.append(self._cell_point((current % cols, current // cols)))
+            current = parents[current]
+        path.reverse()
+        path[0] = pygame.Vector2(start)
+        path[-1] = self._cell_point(goal_cell)
+        return self._smooth_path(path, maze)
+
+    def _path_remains_valid(self, target, maze):
+        if (not self._nav_path or self._nav_goal is None
+                or self._nav_path_index >= len(self._nav_path)):
+            return False
+        if (target - self._nav_goal).length() > self.NAV_REPATH_DISTANCE:
+            return False
+        if not self._clear_segment(
+                self.position, self._nav_path[self._nav_path_index], maze):
+            return False
+        for point in self._nav_path[self._nav_path_index:]:
+            if not self._valid_nav_cell(self._nav_cell(point)):
+                return False
+        return True
+
+    def _navigate_toward(self, target, speed, dt, maze):
+        if target is None:
+            return False
+        if maze is None:
+            self._move_step(target - self.position, speed, dt, maze)
+            return True
+
+        self._ensure_nav_grid(maze)
+        self._nav_repath_timer = max(
+            0.0, self._nav_repath_timer - dt
+        )
+
+        if self._clear_segment(self.position, target, maze):
+            self._nav_path = []
+            self._nav_path_index = 0
+            self._nav_goal = None
+            self._nav_stall_frames = 0
+            self._move_step(target - self.position, speed, dt, maze)
+            return True
+
+        if not self._path_remains_valid(target, maze):
+            if self._nav_repath_timer <= 0.0:
+                goal_cell = self._nearest_nav_cell(target, maze)
+                if goal_cell is None:
+                    self._nav_path = []
+                    self._nav_goal = None
+                    return False
+                goal = self._cell_point(goal_cell)
+                self._nav_path = self._find_path(self.position, goal, maze)
+                self._nav_goal = goal
+                self._nav_path_index = 0
+                self._nav_repath_timer = self.NAV_REPATH_INTERVAL
+                self._nav_stall_frames = 0
+                if not self._nav_path:
+                    return False
+
+        while (self._nav_path_index < len(self._nav_path)
+               and (self._nav_path[self._nav_path_index]
+                    - self.position).length() <= self.NAV_WAYPOINT_REACH):
+            self._nav_path_index += 1
+        if self._nav_path_index >= len(self._nav_path):
+            return True
+
+        waypoint = self._nav_path[self._nav_path_index]
+        if not self._clear_segment(self.position, waypoint, maze):
+            self._nav_path = []
+            self._nav_goal = None
+            self._nav_repath_timer = 0.0
+            return False
+
+        moved = self._move_step(
+            waypoint - self.position, speed, dt, maze
+        )
+        if moved:
+            self._nav_stall_frames = 0
+            return True
+
+        self._nav_stall_frames += 1
+        if self._nav_stall_frames >= self.NAV_STALL_LIMIT:
+            self._nav_path = []
+            self._nav_goal = None
+            self._nav_repath_timer = 0.0
+            self._nav_stall_frames = 0
+            return False
+        return True
+
+    # --- attack helpers -----------------------------------------------------
+
+    def _coil_speed(self):
+        return (
+            self.COIL_PHASE_TWO_SPEED if self.phase_two else self.COIL_SPEED
+        )
+
+    def _bite_count(self):
+        return (
+            self.BITE_PHASE_TWO_IMPACTS if self.phase_two
+            else self.BITE_IMPACTS
+        )
+
+    def _bite_active_duration(self):
+        return (
+            self.BITE_PHASE_TWO_ACTIVE if self.phase_two
+            else self.BITE_ACTIVE
+        )
+
+    def _bite_impact_radius(self):
+        return (
+            self.BITE_PHASE_TWO_IMPACT_RADIUS if self.phase_two
+            else self.BITE_IMPACT_RADIUS
+        )
+
+    def _tide_max_radius(self):
+        return (
+            self.TIDE_PHASE_TWO_MAX_RADIUS if self.phase_two
+            else self.TIDE_MAX_RADIUS
+        )
+
+    def _tide_damage(self):
+        return (
+            self.TIDE_PHASE_TWO_DAMAGE if self.phase_two
+            else self.TIDE_DAMAGE
+        )
+
+    def _clamp_to_player_tile(self, point, maze):
+        if maze is None:
+            return pygame.Vector2(point)
+        tile = maze.tile_size
+        col = int(point.x // tile)
+        row = int(point.y // tile)
+        if maze.is_walkable(col, row):
+            return pygame.Vector2(
+                col * tile + tile / 2.0,
+                row * tile + tile / 2.0,
+            )
+        for ring in range(1, 9):
+            for drow in range(-ring, ring + 1):
+                for dcol in range(-ring, ring + 1):
+                    if max(abs(dcol), abs(drow)) != ring:
+                        continue
+                    next_col, next_row = col + dcol, row + drow
+                    if maze.is_walkable(next_col, next_row):
+                        return pygame.Vector2(
+                            next_col * tile + tile / 2.0,
+                            next_row * tile + tile / 2.0,
+                        )
+        return pygame.Vector2(point)
+
+    def _prepare_coil_target(self, player, maze):
+        offset = pygame.Vector2(player.position) - self.position
+        if offset.length_squared() == 0:
+            offset = pygame.Vector2(self.charge_direction)
+        if offset.length_squared() == 0:
+            offset = pygame.Vector2(1, 0)
+        direction = offset.normalize()
+        self.charge_direction = direction.copy()
+        travel = min(
+            self.COIL_MAX_DISTANCE,
+            max(48.0, offset.length() + self.COIL_STAGE_DISTANCE),
+        )
+        target = self.position + direction * travel
+        if maze is not None:
+            cell = self._nearest_nav_cell(target, maze)
+            if cell is not None:
+                target = self._cell_point(cell)
+        self.coil_target = target
+        self.coil_hit_registered = False
+
+    def _prepare_bite_targets(self, player, maze):
+        base = self._clamp_to_player_tile(player.position, maze)
+        offset = base - self.position
+        if offset.length_squared() == 0:
+            offset = pygame.Vector2(self.charge_direction)
+        if offset.length_squared() == 0:
+            offset = pygame.Vector2(1, 0)
+        direction = offset.normalize()
+        perpendicular = pygame.Vector2(-direction.y, direction.x)
+        count = self._bite_count()
+        self.bite_targets = []
+        for index in range(count):
+            shift = (index - (count - 1) / 2.0) * self.BITE_SPREAD
+            self.bite_targets.append(
+                self._clamp_to_player_tile(base + perpendicular * shift, maze)
+            )
+        self.bite_hit_flags = [False] * count
+        self.bite_elapsed = 0.0
+        self.bite_index = -1
+
+    def _update_bite(self, dt):
+        duration = self._bite_active_duration()
+        self.bite_elapsed = min(duration, self.bite_elapsed + dt)
+        count = self._bite_count()
+        interval = duration / count
+        self.bite_index = min(
+            count - 1, max(0, int(self.bite_elapsed / interval))
+        )
+
+    def _update_tide(self, dt):
+        self.tide_progress = min(
+            1.0,
+            self.tide_progress + dt / self.TIDE_ACTIVE,
+        )
+        outer = self._tide_max_radius()
+        inner = self.TIDE_INNER_RADIUS
+        if not self.phase_two:
+            radius = outer - (outer - inner) * self.tide_progress
+        elif self.tide_progress <= 0.5:
+            radius = outer - (outer - inner) * (self.tide_progress * 2.0)
+        else:
+            radius = inner + (outer - inner) * (
+                (self.tide_progress - 0.5) * 2.0
+            )
+        self.tide_radius = radius
+
+    def _tide_pass(self):
+        if not self.phase_two or self.tide_progress < 0.5:
+            return 0
+        return 1
+
+    def _prepare_eclipse(self, player):
+        self.eclipse_origin = self.position.copy()
+        offset = pygame.Vector2(player.position) - self.eclipse_origin
+        if offset.length_squared() == 0:
+            offset = pygame.Vector2(self.charge_direction)
+        if offset.length_squared() == 0:
+            offset = pygame.Vector2(1, 0)
+        direction = offset.normalize()
+        self.eclipse_bearing = math.atan2(direction.y, direction.x)
+        self.eclipse_safe_angle = (
+            self.eclipse_bearing + self.ECLIPSE_SAFE_OFFSET
+        ) % (2.0 * math.pi)
+        self.eclipse_hit_registered = False
+
+    def _circle_hits(self, player, center, radius):
+        dx = player.position.x - center.x
+        dy = player.position.y - center.y
+        return dx * dx + dy * dy <= radius * radius
+
+    def _ring_hits(self, player):
+        dx = player.position.x - self.tide_origin.x
+        dy = player.position.y - self.tide_origin.y
+        distance = (dx * dx + dy * dy) ** 0.5
+        inner = max(0.0, self.tide_radius - self.TIDE_BAND / 2.0)
+        outer = self.tide_radius + self.TIDE_BAND / 2.0
+        return inner <= distance <= outer
+
+    def _eclipse_hits(self, player):
+        offset = player.position - self.eclipse_origin
+        if offset.length() > self.ECLIPSE_RADIUS:
+            return False
+        if offset.length_squared() == 0:
+            return True
+        angle = math.atan2(offset.y, offset.x)
+        difference = abs(
+            (angle - self.eclipse_safe_angle + math.pi) % (2.0 * math.pi)
+            - math.pi
+        )
+        return difference > self.ECLIPSE_SAFE_HALF_ANGLE
+
+    @property
+    def current_contact_damage(self):
+        if self.state == self.STATE_COIL:
+            return self.COIL_DAMAGE
+        if self.state == self.STATE_BITE:
+            return self.BITE_DAMAGE
+        if self.state == self.STATE_TIDE:
+            return self._tide_damage()
+        if self.state == self.STATE_ECLIPSE:
+            return self.ECLIPSE_DAMAGE
+        return self.contact_damage
+
+    def hits_player(self, player):
+        if player is None or not self.is_engaged:
+            return False
+
+        state = self.state
+        if state in self.NON_DAMAGE_STATES:
+            return False
+
+        if state == self.STATE_COIL:
+            if self.coil_hit_registered:
+                return False
+            reach = self.radius + player.radius + self.COIL_ATTACK_RADIUS
+            if self._circle_hits(player, self.position, reach):
+                self.coil_hit_registered = True
+                return True
+            return False
+
+        if state == self.STATE_BITE:
+            if (self.bite_index < 0
+                    or self.bite_index >= len(self.bite_hit_flags)):
+                return False
+            if self.bite_hit_flags[self.bite_index]:
+                return False
+            if self._circle_hits(
+                    player,
+                    self.bite_targets[self.bite_index],
+                    self._bite_impact_radius(),
+            ):
+                self.bite_hit_flags[self.bite_index] = True
+                return True
+            return False
+
+        if state == self.STATE_TIDE:
+            if not self._ring_hits(player):
+                return False
+            if self.phase_two:
+                if self._tide_pass() == 0:
+                    if self.tide_inbound_hit:
+                        return False
+                    self.tide_inbound_hit = True
+                    return True
+                if self.tide_outbound_hit:
+                    return False
+                self.tide_outbound_hit = True
+                return True
+            if self.tide_hit_registered:
+                return False
+            self.tide_hit_registered = True
+            return True
+
+        if state == self.STATE_ECLIPSE:
+            if self.eclipse_hit_registered:
+                return False
+            if self._eclipse_hits(player):
+                self.eclipse_hit_registered = True
+                return True
+            return False
+
+        if state != Boss.STATE_PURSUIT:
+            return False
+        return super().hits_player(player)
+
+    # --- state machine ------------------------------------------------------
+
+    def _update_state(self, dt, maze, player):
+        self.attack_spacing_timer = max(
+            0.0, self.attack_spacing_timer - dt
+        )
+        state = self.state
+
+        if state == self.STATE_PHASE_SHIFT:
+            self.chasing = False
+            self.phase_shift_progress = min(
+                1.0, self.phase_shift_progress + dt / self.PHASE_TRANSITION
+            )
+            self.state_timer = max(0.0, self.state_timer - dt)
+            if self.state_timer == 0.0:
+                self.phase_shift_progress = 0.0
+                self._enter_state(Boss.STATE_PURSUIT)
+            return
+
+        offset = pygame.Vector2(
+            player.position.x - self.position.x,
+            player.position.y - self.position.y,
+        )
+        distance = offset.length()
+        in_range = distance <= self.detection_radius
+
+        if state == Boss.STATE_PURSUIT:
+            self.chasing = in_range
+            if not in_range:
+                return
+            if distance > 0:
+                self._navigate_toward(player.position, self.speed, dt, maze)
+            if self.attack_spacing_timer > 0:
+                return
+            self._choose_attack(player, distance, maze)
+            return
+
+        if state in (
+                self.STATE_COIL_RECOVER,
+                self.STATE_BITE_RECOVER,
+                self.STATE_TIDE_RECOVER,
+                self.STATE_ECLIPSE_RECOVER):
+            self.chasing = False
+            self.state_timer = max(0.0, self.state_timer - dt)
+            if self.state_timer == 0.0:
+                self._reset_attack_fields()
+                self._enter_state(Boss.STATE_PURSUIT)
+            return
+
+        if state == self.STATE_COIL_WINDUP:
+            self.chasing = True
+            if self._update_telegraph(dt, self.COIL_ACTIVE):
+                self.coil_hit_registered = False
+                self.attack_radius = self.COIL_ATTACK_RADIUS
+                self._enter_state(self.STATE_COIL, self.COIL_ACTIVE)
+            return
+
+        if state == self.STATE_COIL:
+            self.chasing = True
+            route_ok = self._navigate_toward(
+                self.coil_target, self._coil_speed(), dt, maze
+            )
+            ended = self._update_active_attack(dt, 0.0)
+            if ended or not route_ok:
+                self._finish_attack(
+                    "coil", self.STATE_COIL_RECOVER, self.COIL_RECOVER
+                )
+            return
+
+        if state == self.STATE_BITE_WINDUP:
+            self.chasing = True
+            if self._update_telegraph(
+                    dt, self._bite_active_duration()):
+                self.bite_elapsed = 0.0
+                self.bite_index = 0
+                self.attack_radius = 0
+                self._enter_state(
+                    self.STATE_BITE, self._bite_active_duration()
+                )
+            return
+
+        if state == self.STATE_BITE:
+            self.chasing = False
+            self._update_bite(dt)
+            ended = self._update_active_attack(dt, 0.0)
+            if ended:
+                self._finish_attack(
+                    "bite", self.STATE_BITE_RECOVER, self.BITE_RECOVER
+                )
+            return
+
+        if state == self.STATE_TIDE_WINDUP:
+            self.chasing = True
+            if self._update_telegraph(dt, self.TIDE_ACTIVE):
+                self.tide_origin = self.position.copy()
+                self.tide_progress = 0.0
+                self.tide_radius = self._tide_max_radius()
+                self.tide_hit_registered = False
+                self.tide_inbound_hit = False
+                self.tide_outbound_hit = False
+                self.attack_radius = self._tide_max_radius()
+                self._enter_state(self.STATE_TIDE, self.TIDE_ACTIVE)
+            return
+
+        if state == self.STATE_TIDE:
+            self.chasing = False
+            self._update_tide(dt)
+            ended = self._update_active_attack(dt, 0.0)
+            if ended:
+                self._finish_attack(
+                    "tide", self.STATE_TIDE_RECOVER, self.TIDE_RECOVER
+                )
+            return
+
+        if state == self.STATE_ECLIPSE_WINDUP:
+            self.chasing = True
+            if self._update_telegraph(dt, self.ECLIPSE_ACTIVE):
+                self.eclipse_hit_registered = False
+                self.attack_radius = 0
+                self._enter_state(
+                    self.STATE_ECLIPSE, self.ECLIPSE_ACTIVE
+                )
+            return
+
+        if state == self.STATE_ECLIPSE:
+            self.chasing = False
+            ended = self._update_active_attack(dt, 0.0)
+            if ended:
+                self._finish_attack(
+                    "eclipse",
+                    self.STATE_ECLIPSE_RECOVER,
+                    self.ECLIPSE_RECOVER,
+                )
+
+    def _finish_attack(self, key, recovery_state, duration):
+        cooldown = getattr(self, f"{key.upper()}_COOLDOWN", 0.0)
+        self._start_cooldown(key, self._scaled_cooldown(cooldown))
+        self._reset_attack_fields()
+        self._enter_state(recovery_state, duration)
+
+    def _choose_attack(self, player, distance, maze):
+        if self._cooldown_ready("coil"):
+            self._begin_coil(player, maze)
+            return
+        if (self.phase_two
+                and distance <= self.ECLIPSE_RADIUS
+                and self._cooldown_ready("eclipse")):
+            self._begin_eclipse(player)
+            return
+        if self._cooldown_ready("bite"):
+            self._begin_bite(player, maze)
+            return
+        if (distance <= self._tide_max_radius()
+                and self._cooldown_ready("tide")):
+            self._begin_tide()
+
+    def _begin_coil(self, player, maze):
+        self._prepare_coil_target(player, maze)
+        self._begin_telegraph(self.COIL_WINDUP)
+        self._enter_state(self.STATE_COIL_WINDUP, self.COIL_WINDUP)
+        self.attack_spacing_timer = self.ATTACK_SPACING
+        self.chasing = True
+
+    def _begin_bite(self, player, maze):
+        self._prepare_bite_targets(player, maze)
+        self._begin_telegraph(self.BITE_WINDUP)
+        self._enter_state(self.STATE_BITE_WINDUP, self.BITE_WINDUP)
+        self.attack_spacing_timer = self.ATTACK_SPACING
+        self.chasing = True
+
+    def _begin_tide(self):
+        self.tide_origin = self.position.copy()
+        self.tide_progress = 0.0
+        self.tide_radius = self._tide_max_radius()
+        self.tide_hit_registered = False
+        self.tide_inbound_hit = False
+        self.tide_outbound_hit = False
+        self._begin_telegraph(self.TIDE_WINDUP)
+        self._enter_state(self.STATE_TIDE_WINDUP, self.TIDE_WINDUP)
+        self.attack_spacing_timer = self.ATTACK_SPACING
+        self.chasing = True
+
+    def _begin_eclipse(self, player):
+        self._prepare_eclipse(player)
+        self._begin_telegraph(self.ECLIPSE_WINDUP)
+        self._enter_state(self.STATE_ECLIPSE_WINDUP, self.ECLIPSE_WINDUP)
+        self.attack_spacing_timer = self.ATTACK_SPACING
+        self.chasing = True
+
+    # --- drawing ------------------------------------------------------------
+
+    @staticmethod
+    def _sector_points(center, radius, start_angle, end_angle, steps=24):
+        points = [(round(center.x), round(center.y))]
+        for index in range(steps + 1):
+            angle = start_angle + (end_angle - start_angle) * (
+                index / steps
+            )
+            points.append((
+                round(center.x + math.cos(angle) * radius),
+                round(center.y + math.sin(angle) * radius),
+            ))
+        return points
+
+    def _draw_telegraphs(self, screen):
+        if not self.active:
+            return
+
+        center = (round(self.position.x), round(self.position.y))
+        state = self.state
+
+        if state == self.STATE_PHASE_SHIFT:
+            radius = self.DRAW_RADIUS + int(
+                self.phase_shift_progress * 130
+            )
+            pygame.draw.circle(
+                screen, self.PHASE_SHIFT_COLOR, center, radius, 5
+            )
+            pygame.draw.circle(
+                screen,
+                self.PHASE_SHIFT_COLOR,
+                center,
+                max(4, self.DRAW_RADIUS - 8),
+                2,
+            )
+            return
+
+        if state in (self.STATE_COIL_WINDUP, self.STATE_COIL):
+            color = (
+                self.COIL_TELEGRAPH_COLOR
+                if state == self.STATE_COIL_WINDUP
+                else self.COIL_COLOR
+            )
+            if self.coil_target is not None:
+                target = (
+                    round(self.coil_target.x),
+                    round(self.coil_target.y),
+                )
+                pygame.draw.line(screen, color, center, target, 5)
+                pygame.draw.circle(
+                    screen, color, target, self.COIL_ATTACK_RADIUS + 14, 3
+                )
+            else:
+                end = (
+                    round(
+                        self.position.x
+                        + self.charge_direction.x * self.COIL_TELEGRAPH_LENGTH
+                    ),
+                    round(
+                        self.position.y
+                        + self.charge_direction.y * self.COIL_TELEGRAPH_LENGTH
+                    ),
+                )
+                pygame.draw.line(screen, color, center, end, 5)
+            pygame.draw.circle(
+                screen, color, center, self.DRAW_RADIUS + 8, 2
+            )
+            return
+
+        if state in (self.STATE_BITE_WINDUP, self.STATE_BITE):
+            radius = self._bite_impact_radius()
+            for index, target in enumerate(self.bite_targets):
+                color = self.BITE_TELEGRAPH_COLOR
+                width = 3
+                if state == self.STATE_BITE and index == self.bite_index:
+                    color = self.BITE_COLOR
+                    width = 5
+                point = (round(target.x), round(target.y))
+                pygame.draw.circle(screen, color, point, radius, width)
+                pygame.draw.circle(screen, color, point, 6, 2)
+            return
+
+        if state in (self.STATE_TIDE_WINDUP, self.STATE_TIDE):
+            origin = (
+                round(self.tide_origin.x),
+                round(self.tide_origin.y),
+            )
+            if state == self.STATE_TIDE_WINDUP:
+                pygame.draw.circle(
+                    screen,
+                    self.TIDE_TELEGRAPH_COLOR,
+                    origin,
+                    self._tide_max_radius(),
+                    4,
+                )
+                pygame.draw.circle(
+                    screen,
+                    self.TIDE_TELEGRAPH_COLOR,
+                    origin,
+                    self.TIDE_INNER_RADIUS,
+                    2,
+                )
+                return
+            outer = round(self.tide_radius + self.TIDE_BAND / 2.0)
+            inner = max(
+                1, round(self.tide_radius - self.TIDE_BAND / 2.0)
+            )
+            pygame.draw.circle(screen, self.TIDE_COLOR, origin, outer, 5)
+            pygame.draw.circle(screen, self.TIDE_COLOR, origin, inner, 5)
+            return
+
+        if state in (self.STATE_ECLIPSE_WINDUP, self.STATE_ECLIPSE):
+            origin = (
+                round(self.eclipse_origin.x),
+                round(self.eclipse_origin.y),
+            )
+            safe_start = (
+                self.eclipse_safe_angle - self.ECLIPSE_SAFE_HALF_ANGLE
+            )
+            safe_end = (
+                self.eclipse_safe_angle + self.ECLIPSE_SAFE_HALF_ANGLE
+            )
+            danger_start = safe_end
+            danger_end = (
+                safe_start + 2.0 * math.pi
+            )
+            danger_color = (
+                self.ECLIPSE_DANGER_TELEGRAPH
+                if state == self.STATE_ECLIPSE_WINDUP
+                else self.ECLIPSE_DANGER_COLOR
+            )
+            pygame.draw.polygon(
+                screen,
+                danger_color,
+                self._sector_points(
+                    self.eclipse_origin,
+                    self.ECLIPSE_RADIUS,
+                    danger_start,
+                    danger_end,
+                ),
+                4,
+            )
+            pygame.draw.polygon(
+                screen,
+                self.ECLIPSE_SAFE_COLOR,
+                self._sector_points(
+                    self.eclipse_origin,
+                    self.ECLIPSE_RADIUS,
+                    safe_start,
+                    safe_end,
+                ),
+                0,
+            )
+            pygame.draw.circle(
+                screen, danger_color, origin, self.ECLIPSE_RADIUS, 2
+            )
+
+    def draw_body(self, screen):
+        x, y = round(self.position.x), round(self.position.y)
+        radius = self.DRAW_RADIUS
+        outline = (
+            self.PHASE_TWO_OUTLINE_COLOR if self.phase_two
+            else self.OUTLINE_COLOR
+        )
+        body = (
+            self.PHASE_TWO_BODY_COLOR if self.phase_two
+            else self.BODY_COLOR
+        )
+        scale = (
+            self.PHASE_TWO_SCALE_COLOR if self.phase_two
+            else self.SCALE_COLOR
+        )
+        belly = (
+            self.PHASE_TWO_BELLY_COLOR if self.phase_two
+            else self.BELLY_COLOR
+        )
+
+        direction = pygame.Vector2(self.charge_direction)
+        if direction.length_squared() == 0:
+            direction = pygame.Vector2(1, 0)
+        else:
+            direction = direction.normalize()
+
+        for offset, segment_radius in (
+                (28, radius - 20),
+                (18, radius - 13),
+                (9, radius - 6)):
+            segment = (
+                round(x - direction.x * offset),
+                round(y - direction.y * offset),
+            )
+            pygame.draw.circle(screen, outline, segment, segment_radius + 2)
+            pygame.draw.circle(screen, scale, segment, segment_radius)
+
+        pygame.draw.circle(screen, outline, (x, y), radius + 3)
+        pygame.draw.circle(screen, body, (x, y), radius)
+        pygame.draw.ellipse(
+            screen,
+            belly,
+            pygame.Rect(
+                x - radius // 2,
+                y - radius // 4,
+                radius,
+                radius // 2 + radius // 3,
+            ),
+        )
+        pygame.draw.polygon(
+            screen,
+            scale,
+            [
+                (x - radius, y - radius // 3),
+                (x - radius // 2, y - radius - radius // 3),
+                (x - radius // 5, y - radius // 3),
+            ],
+        )
+        pygame.draw.polygon(
+            screen,
+            scale,
+            [
+                (x + radius, y - radius // 3),
+                (x + radius // 2, y - radius - radius // 3),
+                (x + radius // 5, y - radius // 3),
+            ],
+        )
+        pygame.draw.ellipse(
+            screen,
+            self.MOUTH_COLOR,
+            pygame.Rect(
+                x - radius // 3,
+                y + radius // 4,
+                radius * 2 // 3,
+                max(7, radius // 3),
+            ),
+        )
+        pygame.draw.circle(
+            screen,
+            self.EYE_COLOR,
+            (x - radius // 3, y - radius // 4),
+            max(4, radius // 8),
+        )
+        pygame.draw.circle(
+            screen,
+            self.EYE_COLOR,
+            (x + radius // 3, y - radius // 4),
+            max(4, radius // 8),
+        )
+        pygame.draw.circle(
+            screen,
+            outline,
+            (x - radius // 3, y - radius // 4),
+            max(2, radius // 20),
+        )
+        pygame.draw.circle(
+            screen,
+            outline,
+            (x + radius // 3, y - radius // 4),
+            max(2, radius // 20),
         )

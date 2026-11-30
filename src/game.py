@@ -1,6 +1,7 @@
 import pygame
 import settings
 from src.boss import (
+    BakunawaBoss,
     BatibatBoss,
     Boss,
     BungisngisBoss,
@@ -40,6 +41,7 @@ class Game:
         "bungisngis": BungisngisBoss,
         "batibat": BatibatBoss,
         "minokawa": MinokawaBoss,
+        "bakunawa": BakunawaBoss,
     }
     RESTART_KEY = pygame.K_r
     CONTINUE_KEY = pygame.K_RETURN

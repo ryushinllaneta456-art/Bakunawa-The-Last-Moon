@@ -274,6 +274,8 @@ LEVELS = [
         name="Bakunawa's Lair",
         difficulty="Very Hard",
         boss_name="Bakunawa, the Moon-Eater",
+        boss_spawn=(12, 8),
+        boss_type="bakunawa",
         rows=[
             "################################",
             "#......#....#..........#.......#",
