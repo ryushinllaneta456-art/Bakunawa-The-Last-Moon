@@ -2,7 +2,9 @@ import math
 from collections import deque
 
 import pygame
+import settings
 
+from src import visual_effects as fx
 from src.enemies import Enemy
 from src.enemy_attacks import AttackHit
 
@@ -156,16 +158,39 @@ class Boss(Enemy):
         if self.active:
             self._draw_telegraphs(screen)
         self.draw_body(screen)
-        if self.attack_recovery_timer > 0:
-            center = (round(self.position.x), round(self.position.y))
-            pygame.draw.circle(
+        self._draw_recovery_indicator(screen)
+
+    def _draw_recovery_indicator(self, screen):
+        """Grey, non-damaging cue shown for the real recovery window."""
+
+        if not self.is_alive:
+            return
+        remaining = 0.0
+        if "recover" in str(self.state):
+            remaining = max(0.0, float(getattr(self, "state_timer", 0.0)))
+        if remaining <= 0.0:
+            remaining = max(0.0, float(self.attack_recovery_timer))
+        if remaining <= 0.0:
+            return
+        center = (round(self.position.x), round(self.position.y))
+        radius = max(6, round(self.radius + 9))
+        fx.draw_dashed_circle(
+            screen, self.RECOVERY_COLOR, center, radius, 1, 10, 14
+        )
+        for index in range(4):
+            angle = math.pi / 4.0 + index * math.pi / 2.0
+            inner = radius - 4
+            outer = radius + 4
+            pygame.draw.line(
                 screen,
                 self.RECOVERY_COLOR,
-                center,
-                min(
-                    max(self.radius + 5,
-                        int(getattr(self, "attack_radius", 0) or 0)),
-                    self.radius + 40,
+                (
+                    round(center[0] + math.cos(angle) * inner),
+                    round(center[1] + math.sin(angle) * inner),
+                ),
+                (
+                    round(center[0] + math.cos(angle) * outer),
+                    round(center[1] + math.sin(angle) * outer),
                 ),
                 1,
             )
@@ -288,33 +313,170 @@ class Boss(Enemy):
             return getattr(self, "SLAM_COOLDOWN", 0.0)
         return 0.0
 
+    def _charge_reach(self):
+        extra = max(
+            float(getattr(self, "CHARGE_REACH", 0.0)),
+            max(0.0, float(self.attack_radius or 0.0)),
+        )
+        return self.radius + settings.PLAYER_RADIUS + extra
+
+    def _charge_lane_length(self):
+        speed = float(getattr(self, "CHARGE_SPEED", 0.0))
+        active = float(getattr(self, "CHARGE_ACTIVE", 0.0))
+        travel = speed * active
+        if travel <= 0.0:
+            travel = float(getattr(self, "TELEGRAPH_LENGTH", 260))
+        return travel
+
     def _draw_telegraphs(self, screen):
         center = (round(self.position.x), round(self.position.y))
 
         if self.state in (self.STATE_CHARGE_WINDUP, self.STATE_CHARGE):
-            color = (
-                self.TELEGRAPH_COLOR
-                if self.state == self.STATE_CHARGE_WINDUP
-                else self.ATTACK_COLOR
-            )
-            length = getattr(self, "TELEGRAPH_LENGTH", 260)
+            windup = self.state == self.STATE_CHARGE_WINDUP
+            direction = self.charge_direction
+            if direction.length_squared() == 0:
+                direction = pygame.Vector2(1, 0)
+            else:
+                direction = direction.normalize()
+            reach = max(1, int(round(self._charge_reach())))
+            start = (float(center[0]), float(center[1]))
+            length = self._charge_lane_length()
             end = (
-                round(self.position.x + self.charge_direction.x * length),
-                round(self.position.y + self.charge_direction.y * length),
+                start[0] + direction.x * length,
+                start[1] + direction.y * length,
             )
-            pygame.draw.line(screen, color, center, end, 6)
-            pygame.draw.circle(screen, color, center, self.radius + 8, 2)
+            if windup:
+                fx.draw_translucent_polygon(
+                    screen,
+                    self.TELEGRAPH_COLOR,
+                    fx.lane_polygon(start, end, reach),
+                    24,
+                )
+                fx.draw_warning_lane(
+                    screen, self.TELEGRAPH_COLOR, start, end, reach,
+                    2, 26, 10,
+                )
+                position = reach + 24
+                while position < length:
+                    sample = (
+                        start[0] + direction.x * position,
+                        start[1] + direction.y * position,
+                    )
+                    fx.draw_chevron(
+                        screen,
+                        fx.brighten(self.TELEGRAPH_COLOR, 60),
+                        sample,
+                        (direction.x, direction.y),
+                        7,
+                        2,
+                    )
+                    position += 54
+                fx.draw_translucent_circle(
+                    screen, self.TELEGRAPH_COLOR, end, reach, 24
+                )
+                pygame.draw.circle(
+                    screen, self.TELEGRAPH_COLOR, center, reach, 2
+                )
+                fx.draw_dashed_circle(
+                    screen,
+                    fx.brighten(self.TELEGRAPH_COLOR, 55),
+                    center,
+                    reach,
+                    1,
+                    14,
+                    10,
+                )
+                target = (round(end[0]), round(end[1]))
+                pygame.draw.circle(
+                    screen,
+                    fx.brighten(self.TELEGRAPH_COLOR, 30),
+                    target,
+                    reach,
+                    2,
+                )
+            else:
+                fx.draw_translucent_circle(
+                    screen, self.ATTACK_COLOR, center, reach, 50
+                )
+                pygame.draw.circle(
+                    screen, self.ATTACK_COLOR, center, reach, 3
+                )
+                trail = min(length, reach * 2.0)
+                trail_end = (
+                    start[0] + direction.x * trail,
+                    start[1] + direction.y * trail,
+                )
+                fx.draw_translucent_polygon(
+                    screen,
+                    self.ATTACK_COLOR,
+                    fx.lane_polygon(start, trail_end, max(2, reach // 3)),
+                    34,
+                )
+                for index in range(3):
+                    sample = (
+                        start[0] + direction.x * (index + 1) * reach * 0.55,
+                        start[1] + direction.y * (index + 1) * reach * 0.55,
+                    )
+                    fx.draw_chevron(
+                        screen,
+                        fx.brighten(self.ATTACK_COLOR, 40),
+                        sample,
+                        (direction.x, direction.y),
+                        6,
+                        2,
+                    )
             return
 
         if self.state in (self.STATE_SLAM_WINDUP, self.STATE_SLAM):
-            color = (
-                self.TELEGRAPH_COLOR
-                if self.state == self.STATE_SLAM_WINDUP
-                else self.ATTACK_COLOR
-            )
-            radius = getattr(self, "SLAM_RADIUS", self.radius + 30)
-            width = 3 if self.state == self.STATE_SLAM_WINDUP else 5
-            pygame.draw.circle(screen, color, center, radius, width)
+            windup = self.state == self.STATE_SLAM_WINDUP
+            color = self.TELEGRAPH_COLOR if windup else self.ATTACK_COLOR
+            radius = int(getattr(self, "SLAM_RADIUS", self.radius + 30))
+            if windup:
+                fx.draw_translucent_circle(
+                    screen, self.TELEGRAPH_COLOR, center, radius, 30
+                )
+                pygame.draw.circle(
+                    screen, self.TELEGRAPH_COLOR, center, radius, 3
+                )
+                fx.draw_dashed_circle(
+                    screen,
+                    fx.brighten(self.TELEGRAPH_COLOR, 55),
+                    center,
+                    radius,
+                    2,
+                    14,
+                    10,
+                )
+                for index in range(8):
+                    angle = index * math.pi / 4.0
+                    pygame.draw.line(
+                        screen,
+                        color,
+                        (
+                            round(center[0] + math.cos(angle) * (radius - 16)),
+                            round(center[1] + math.sin(angle) * (radius - 16)),
+                        ),
+                        (
+                            round(center[0] + math.cos(angle) * (radius - 4)),
+                            round(center[1] + math.sin(angle) * (radius - 4)),
+                        ),
+                        2,
+                    )
+            else:
+                fx.draw_translucent_circle(
+                    screen, self.ATTACK_COLOR, center, radius, 48
+                )
+                pygame.draw.circle(
+                    screen, self.ATTACK_COLOR, center, radius, 5
+                )
+                active = float(getattr(self, "SLAM_ACTIVE", 0.0))
+                timer = float(getattr(self, "attack_active_timer", 0.0))
+                if active > 0:
+                    progress = 1.0 - max(0.0, min(1.0, timer / active))
+                    ring = max(4, int(radius * progress))
+                    fx.draw_translucent_ring(
+                        screen, (255, 255, 255), center, ring, 2, 130
+                    )
 
 
 class TikbalangBoss(Boss):
@@ -905,24 +1067,78 @@ class BungisngisBoss(Boss):
         state = self.state
 
         if state == self.STATE_SMASH_WINDUP:
+            fx.draw_translucent_circle(
+                screen, self.TELEGRAPH_COLOR, center, self.SMASH_RADIUS, 28
+            )
             pygame.draw.circle(
                 screen, self.TELEGRAPH_COLOR, center, self.SMASH_RADIUS, 4
             )
             pygame.draw.circle(
                 screen, self.TELEGRAPH_COLOR, center, self.radius + 8, 2
             )
+            fx.draw_dashed_circle(
+                screen,
+                fx.brighten(self.TELEGRAPH_COLOR, 55),
+                center,
+                self.SMASH_RADIUS,
+                2,
+                14,
+                10,
+            )
             return
 
         if state == self.STATE_SMASH:
+            fx.draw_translucent_circle(
+                screen, self.ATTACK_COLOR, center, self.SMASH_RADIUS, 44
+            )
             pygame.draw.circle(
                 screen, self.ATTACK_COLOR, center, self.SMASH_RADIUS, 6
             )
+            timer = float(getattr(self, "attack_active_timer", 0.0))
+            if self.SMASH_ACTIVE > 0:
+                progress = 1.0 - max(
+                    0.0, min(1.0, timer / self.SMASH_ACTIVE)
+                )
+                ring = max(4, int(self.SMASH_RADIUS * progress))
+                fx.draw_translucent_ring(
+                    screen, (255, 255, 255), center, ring, 2, 140
+                )
+            for index in range(6):
+                angle = index * math.pi / 3.0
+                pygame.draw.line(
+                    screen,
+                    fx.brighten(self.ATTACK_COLOR, 45),
+                    (
+                        round(center[0] + math.cos(angle) * self.radius * 0.5),
+                        round(center[1] + math.sin(angle) * self.radius * 0.5),
+                    ),
+                    (
+                        round(center[0] + math.cos(angle)
+                              * self.SMASH_RADIUS * 0.72),
+                        round(center[1] + math.sin(angle)
+                              * self.SMASH_RADIUS * 0.72),
+                    ),
+                    2,
+                )
             return
 
         if state == self.STATE_ROCK_WINDUP and self.rock_target is not None:
             target = (round(self.rock_target.x), round(self.rock_target.y))
-            pygame.draw.line(
-                screen, self.ROCK_TELEGRAPH_COLOR, center, target, 2
+            fx.draw_translucent_circle(
+                screen,
+                self.ROCK_TELEGRAPH_COLOR,
+                target,
+                self.ROCK_IMPACT_RADIUS,
+                30,
+            )
+            fx.draw_dashed_line(
+                screen,
+                self.ROCK_TELEGRAPH_COLOR,
+                center,
+                target,
+                1,
+                12,
+                8,
             )
             pygame.draw.circle(
                 screen,
@@ -930,6 +1146,15 @@ class BungisngisBoss(Boss):
                 target,
                 self.ROCK_IMPACT_RADIUS,
                 3,
+            )
+            fx.draw_dashed_circle(
+                screen,
+                fx.brighten(self.ROCK_TELEGRAPH_COLOR, 55),
+                target,
+                self.ROCK_IMPACT_RADIUS,
+                2,
+                14,
+                10,
             )
             pygame.draw.circle(
                 screen, self.ROCK_TELEGRAPH_COLOR, target, 6, 2
@@ -942,13 +1167,46 @@ class BungisngisBoss(Boss):
                     round(self.rock_target.x),
                     round(self.rock_target.y),
                 )
-                pygame.draw.circle(
-                    screen,
-                    self.ROCK_TELEGRAPH_COLOR,
-                    target,
-                    self.ROCK_IMPACT_RADIUS,
-                    2,
-                )
+                if self.rock_impact_ready:
+                    fx.draw_translucent_circle(
+                        screen,
+                        self.ROCK_TELEGRAPH_COLOR,
+                        target,
+                        self.ROCK_IMPACT_RADIUS,
+                        46,
+                    )
+                    pygame.draw.circle(
+                        screen,
+                        self.ROCK_TELEGRAPH_COLOR,
+                        target,
+                        self.ROCK_IMPACT_RADIUS,
+                        4,
+                    )
+                    for index in range(8):
+                        angle = index * math.pi / 4.0
+                        pygame.draw.line(
+                            screen,
+                            fx.brighten(self.ROCK_TELEGRAPH_COLOR, 55),
+                            (
+                                round(target[0] + math.cos(angle) * 10),
+                                round(target[1] + math.sin(angle) * 10),
+                            ),
+                            (
+                                round(target[0] + math.cos(angle)
+                                      * self.ROCK_IMPACT_RADIUS * 0.85),
+                                round(target[1] + math.sin(angle)
+                                      * self.ROCK_IMPACT_RADIUS * 0.85),
+                            ),
+                            2,
+                        )
+                else:
+                    pygame.draw.circle(
+                        screen,
+                        self.ROCK_TELEGRAPH_COLOR,
+                        target,
+                        self.ROCK_IMPACT_RADIUS,
+                        2,
+                    )
             if self.rock_position is not None:
                 rock = (
                     round(self.rock_position.x),
@@ -959,12 +1217,28 @@ class BungisngisBoss(Boss):
             return
 
         if state == self.STATE_SHOCKWAVE_WINDUP:
+            fx.draw_translucent_circle(
+                screen,
+                self.SHOCKWAVE_TELEGRAPH_COLOR,
+                center,
+                self.SHOCKWAVE_MAX_RADIUS,
+                22,
+            )
             pygame.draw.circle(
                 screen,
                 self.SHOCKWAVE_TELEGRAPH_COLOR,
                 center,
                 self.SHOCKWAVE_MAX_RADIUS,
                 3,
+            )
+            fx.draw_dashed_circle(
+                screen,
+                fx.brighten(self.SHOCKWAVE_TELEGRAPH_COLOR, 45),
+                center,
+                self.SHOCKWAVE_MAX_RADIUS,
+                2,
+                14,
+                10,
             )
             pygame.draw.circle(
                 screen,
@@ -982,6 +1256,14 @@ class BungisngisBoss(Boss):
             inner = max(
                 1,
                 round(self.shockwave_radius - self.SHOCKWAVE_BAND / 2),
+            )
+            fx.draw_translucent_ring(
+                screen,
+                self.SHOCKWAVE_COLOR,
+                center,
+                max(1, (outer + inner) // 2),
+                max(2, outer - inner),
+                46,
             )
             pygame.draw.circle(
                 screen, self.SHOCKWAVE_COLOR, center, outer, 5
@@ -1383,12 +1665,28 @@ class BatibatBoss(Boss):
             return
 
         if state == self.STATE_PULSE_WINDUP:
+            fx.draw_translucent_circle(
+                screen,
+                self.PULSE_TELEGRAPH_COLOR,
+                center,
+                self.PULSE_MAX_RADIUS,
+                24,
+            )
             pygame.draw.circle(
                 screen,
                 self.PULSE_TELEGRAPH_COLOR,
                 center,
                 self.PULSE_MAX_RADIUS,
                 3,
+            )
+            fx.draw_dashed_circle(
+                screen,
+                fx.brighten(self.PULSE_TELEGRAPH_COLOR, 45),
+                center,
+                self.PULSE_MAX_RADIUS,
+                2,
+                14,
+                10,
             )
             pygame.draw.circle(
                 screen,
@@ -1405,6 +1703,14 @@ class BatibatBoss(Boss):
                 1,
                 round(self.pulse_radius - self.PULSE_BAND / 2),
             )
+            fx.draw_translucent_ring(
+                screen,
+                self.PULSE_COLOR,
+                center,
+                max(1, (outer + inner) // 2),
+                max(2, outer - inner),
+                44,
+            )
             pygame.draw.circle(screen, self.PULSE_COLOR, center, outer, 5)
             pygame.draw.circle(screen, self.PULSE_COLOR, center, inner, 5)
             return
@@ -1417,12 +1723,24 @@ class BatibatBoss(Boss):
                 self.SLEEP_RADIUS,
                 4,
             )
+            fx.draw_dashed_circle(
+                screen,
+                fx.brighten(self.SLEEP_TELEGRAPH_COLOR, 30),
+                center,
+                self.SLEEP_RADIUS,
+                2,
+                12,
+                14,
+            )
             pygame.draw.circle(
                 screen,
                 self.SLEEP_TELEGRAPH_COLOR,
                 center,
                 self.radius + 12,
                 2,
+            )
+            self._draw_sleep_glyphs(
+                screen, center, self.SLEEP_TELEGRAPH_COLOR
             )
             return
 
@@ -1433,6 +1751,42 @@ class BatibatBoss(Boss):
                 center,
                 self.SLEEP_RADIUS,
                 6,
+            )
+            fx.draw_dashed_circle(
+                screen,
+                self.SLEEP_COLOR,
+                center,
+                max(4, self.SLEEP_RADIUS - 14),
+                2,
+                12,
+                14,
+            )
+            self._draw_sleep_glyphs(screen, center, self.SLEEP_COLOR)
+            return
+
+    def _draw_sleep_glyphs(self, screen, center, color):
+        """Lavender Zzz marks make it obvious sleep deals no HP damage."""
+
+        bright = fx.brighten(color, 40)
+        for index, (dx, dy, size) in enumerate((
+                (-0.55, -0.35, 9),
+                (-0.25, -0.62, 13),
+                (0.10, -0.85, 17),
+                (0.62, -0.20, 8),
+        )):
+            cx = round(center[0] + dx * self.SLEEP_RADIUS)
+            cy = round(center[1] + dy * self.SLEEP_RADIUS)
+            pygame.draw.lines(
+                screen,
+                bright,
+                False,
+                [
+                    (cx - size, cy - size),
+                    (cx + size, cy - size),
+                    (cx - size, cy + size),
+                    (cx + size, cy + size),
+                ],
+                2,
             )
 
     def draw_body(self, screen):
@@ -1982,11 +2336,40 @@ class MinokawaBoss(Boss):
             target = (
                 round(self.dive_target.x), round(self.dive_target.y)
             )
-            pygame.draw.line(screen, color, center, target, 3)
-            pygame.draw.circle(
-                screen, color, target, self.DIVE_IMPACT_RADIUS, 3
-            )
-            pygame.draw.circle(screen, color, target, 6, 2)
+            if state == self.STATE_DIVE:
+                fx.draw_translucent_circle(
+                    screen, self.DIVE_COLOR, target,
+                    self.DIVE_IMPACT_RADIUS, 40,
+                )
+                pygame.draw.circle(
+                    screen, self.DIVE_COLOR, target,
+                    self.DIVE_IMPACT_RADIUS, 4,
+                )
+                body = (round(self.position.x), round(self.position.y))
+                fx.draw_translucent_circle(
+                    screen, self.DIVE_COLOR, body,
+                    self.DIVE_IMPACT_RADIUS, 36,
+                )
+                pygame.draw.circle(
+                    screen, self.DIVE_COLOR, body,
+                    self.DIVE_IMPACT_RADIUS, 3,
+                )
+            else:
+                fx.draw_dashed_line(
+                    screen, color, center, target, 2, 14, 9
+                )
+                fx.draw_translucent_circle(
+                    screen, self.DIVE_TELEGRAPH_COLOR, target,
+                    self.DIVE_IMPACT_RADIUS, 22,
+                )
+                pygame.draw.circle(
+                    screen, color, target, self.DIVE_IMPACT_RADIUS, 3
+                )
+                fx.draw_dashed_circle(
+                    screen, color, target, self.DIVE_IMPACT_RADIUS,
+                    2, 14, 10,
+                )
+                pygame.draw.circle(screen, color, target, 6, 2)
             return
 
         if state == self.STATE_SKY_WINDUP and self.sky_stage_target is not None:
@@ -2029,12 +2412,24 @@ class MinokawaBoss(Boss):
             return
 
         if state == self.STATE_FEATHER:
+            reach = self.FEATHER_RADIUS + settings.PLAYER_RADIUS
             for feather in self.feathers:
                 if not feather["active"]:
                     continue
                 position = (
                     round(feather["position"].x),
                     round(feather["position"].y),
+                )
+                fx.draw_translucent_circle(
+                    screen, self.FEATHER_TELEGRAPH_COLOR, position,
+                    reach, 32,
+                )
+                pygame.draw.circle(
+                    screen,
+                    self.FEATHER_TELEGRAPH_COLOR,
+                    position,
+                    reach,
+                    2,
                 )
                 pygame.draw.circle(
                     screen,
@@ -2056,20 +2451,74 @@ class MinokawaBoss(Boss):
                 if state == self.STATE_ECLIPSE_WINDUP
                 else self.ECLIPSE_COLOR
             )
+            origin = self.eclipse_origin
+            direction = self.eclipse_direction
+            perpendicular = pygame.Vector2(-direction.y, direction.x)
+            half_width = self.ECLIPSE_WIDTH / 2.0
             if state == self.STATE_ECLIPSE_WINDUP:
                 start = (
-                    round(self.eclipse_origin.x),
-                    round(self.eclipse_origin.y),
+                    origin.x, origin.y,
                 )
                 end = (
-                    round(
-                        self.eclipse_origin.x
-                        + self.eclipse_direction.x * self.ECLIPSE_MAX_RANGE
-                    ),
-                    round(
-                        self.eclipse_origin.y
-                        + self.eclipse_direction.y * self.ECLIPSE_MAX_RANGE
-                    ),
+                    origin.x + direction.x * self.ECLIPSE_MAX_RANGE,
+                    origin.y + direction.y * self.ECLIPSE_MAX_RANGE,
+                )
+                points = fx.lane_polygon(start, end, half_width)
+                fx.draw_translucent_polygon(
+                    screen, self.ECLIPSE_TELEGRAPH_COLOR, points, 20
+                )
+                fx.draw_warning_lane(
+                    screen,
+                    self.ECLIPSE_TELEGRAPH_COLOR,
+                    start,
+                    end,
+                    half_width,
+                    2,
+                    26,
+                    10,
+                )
+                position = 28.0
+                flip = 1
+                while position < self.ECLIPSE_MAX_RANGE:
+                    cross = (
+                        origin.x + direction.x * position,
+                        origin.y + direction.y * position,
+                    )
+                    half = 8 * flip
+                    pygame.draw.line(
+                        screen,
+                        fx.brighten(self.ECLIPSE_TELEGRAPH_COLOR, 50),
+                        (
+                            round(cross[0] + perpendicular.x * half),
+                            round(cross[1] + perpendicular.y * half),
+                        ),
+                        (
+                            round(cross[0] - perpendicular.x * half),
+                            round(cross[1] - perpendicular.y * half),
+                        ),
+                        1,
+                    )
+                    position += 34.0
+                    flip *= -1
+                for step in (0.45, 0.72, 0.94):
+                    sample = (
+                        origin.x + direction.x * self.ECLIPSE_MAX_RANGE * step,
+                        origin.y + direction.y * self.ECLIPSE_MAX_RANGE * step,
+                    )
+                    fx.draw_chevron(
+                        screen,
+                        fx.brighten(self.ECLIPSE_TELEGRAPH_COLOR, 65),
+                        sample,
+                        (direction.x, direction.y),
+                        9,
+                        2,
+                    )
+                pygame.draw.line(
+                    screen,
+                    self.ECLIPSE_TELEGRAPH_COLOR,
+                    start,
+                    end,
+                    1,
                 )
             else:
                 inner = max(
@@ -2079,28 +2528,42 @@ class MinokawaBoss(Boss):
                     self.ECLIPSE_MAX_RANGE,
                     self.eclipse_distance + self.ECLIPSE_BAND / 2,
                 )
-                start = (
-                    round(
-                        self.eclipse_origin.x
-                        + self.eclipse_direction.x * inner
-                    ),
-                    round(
-                        self.eclipse_origin.y
-                        + self.eclipse_direction.y * inner
-                    ),
+                band_start = (
+                    origin.x + direction.x * inner,
+                    origin.y + direction.y * inner,
                 )
-                end = (
-                    round(
-                        self.eclipse_origin.x
-                        + self.eclipse_direction.x * outer
-                    ),
-                    round(
-                        self.eclipse_origin.y
-                        + self.eclipse_direction.y * outer
-                    ),
+                band_end = (
+                    origin.x + direction.x * outer,
+                    origin.y + direction.y * outer,
                 )
-            pygame.draw.line(screen, color, start, end, self.ECLIPSE_WIDTH)
-            pygame.draw.line(screen, color, start, end, 4)
+                points = fx.lane_polygon(
+                    band_start, band_end, half_width
+                )
+                fx.draw_translucent_polygon(
+                    screen, self.ECLIPSE_COLOR, points, 60
+                )
+                pygame.draw.lines(
+                    screen, self.ECLIPSE_COLOR, True, points, 3
+                )
+                leading = (
+                    origin.x + direction.x * outer,
+                    origin.y + direction.y * outer,
+                )
+                for side in (-1, 1):
+                    edge = (
+                        leading[0] + perpendicular.x * half_width * side,
+                        leading[1] + perpendicular.y * half_width * side,
+                    )
+                    pygame.draw.line(
+                        screen,
+                        fx.brighten(self.ECLIPSE_COLOR, 45),
+                        edge,
+                        (
+                            edge[0] + direction.x * 16,
+                            edge[1] + direction.y * 16,
+                        ),
+                        2,
+                    )
 
     def draw_body(self, screen):
         x, y = round(self.position.x), round(self.position.y)
@@ -2310,6 +2773,7 @@ class BakunawaBoss(Boss):
     BITE_COLOR = (225, 240, 255)
     TIDE_TELEGRAPH_COLOR = (100, 210, 235)
     TIDE_COLOR = (150, 240, 255)
+    TIDE_RETURN_COLOR = (255, 190, 130)
     ECLIPSE_DANGER_TELEGRAPH = (190, 110, 255)
     ECLIPSE_DANGER_COLOR = (225, 150, 255)
     ECLIPSE_SAFE_COLOR = (70, 220, 185)
@@ -3134,51 +3598,185 @@ class BakunawaBoss(Boss):
                 max(4, self.DRAW_RADIUS - 8),
                 2,
             )
+            fx.draw_dashed_circle(
+                screen,
+                self.PHASE_SHIFT_COLOR,
+                center,
+                max(6, radius - 16),
+                2,
+                12,
+                14,
+            )
+            for index in range(8):
+                angle = index * math.pi / 4.0
+                inner = radius + 4
+                outer = radius + 11
+                pygame.draw.line(
+                    screen,
+                    fx.brighten(self.PHASE_SHIFT_COLOR, 0),
+                    (
+                        round(center[0] + math.cos(angle) * inner),
+                        round(center[1] + math.sin(angle) * inner),
+                    ),
+                    (
+                        round(center[0] + math.cos(angle) * outer),
+                        round(center[1] + math.sin(angle) * outer),
+                    ),
+                    1,
+                )
             return
 
         if state in (self.STATE_COIL_WINDUP, self.STATE_COIL):
+            windup = state == self.STATE_COIL_WINDUP
             color = (
                 self.COIL_TELEGRAPH_COLOR
-                if state == self.STATE_COIL_WINDUP
+                if windup
                 else self.COIL_COLOR
             )
+            reach = int(
+                round(
+                    self.radius + settings.PLAYER_RADIUS
+                    + self.COIL_ATTACK_RADIUS
+                )
+            )
+            start = (float(center[0]), float(center[1]))
             if self.coil_target is not None:
                 target = (
-                    round(self.coil_target.x),
-                    round(self.coil_target.y),
-                )
-                pygame.draw.line(screen, color, center, target, 5)
-                pygame.draw.circle(
-                    screen, color, target, self.COIL_ATTACK_RADIUS + 14, 3
+                    float(self.coil_target.x),
+                    float(self.coil_target.y),
                 )
             else:
-                end = (
-                    round(
-                        self.position.x
-                        + self.charge_direction.x * self.COIL_TELEGRAPH_LENGTH
-                    ),
-                    round(
-                        self.position.y
-                        + self.charge_direction.y * self.COIL_TELEGRAPH_LENGTH
-                    ),
+                target = (
+                    start[0] + self.charge_direction.x
+                    * self.COIL_TELEGRAPH_LENGTH,
+                    start[1] + self.charge_direction.y
+                    * self.COIL_TELEGRAPH_LENGTH,
                 )
-                pygame.draw.line(screen, color, center, end, 5)
-            pygame.draw.circle(
-                screen, color, center, self.DRAW_RADIUS + 8, 2
+            offset = pygame.Vector2(target) - pygame.Vector2(start)
+            direction = (
+                offset.normalize() if offset.length_squared() > 0
+                else pygame.Vector2(1, 0)
             )
+            if windup:
+                points = fx.lane_polygon(
+                    start, target, reach
+                )
+                fx.draw_translucent_polygon(
+                    screen, self.COIL_TELEGRAPH_COLOR, points, 24
+                )
+                fx.draw_warning_lane(
+                    screen,
+                    self.COIL_TELEGRAPH_COLOR,
+                    start,
+                    target,
+                    reach,
+                    2,
+                    26,
+                    10,
+                )
+                distance = offset.length()
+                position = 34.0
+                while position < distance:
+                    sample = (
+                        start[0] + direction.x * position,
+                        start[1] + direction.y * position,
+                    )
+                    fx.draw_chevron(
+                        screen,
+                        fx.brighten(self.COIL_TELEGRAPH_COLOR, 55),
+                        sample,
+                        (direction.x, direction.y),
+                        7,
+                        2,
+                    )
+                    position += 52.0
+                pygame.draw.circle(
+                    screen, color, (round(target[0]), round(target[1])),
+                    reach, 3,
+                )
+            else:
+                points = fx.lane_polygon(start, target, reach)
+                fx.draw_translucent_polygon(
+                    screen, self.COIL_COLOR, points, 44
+                )
+                pygame.draw.circle(
+                    screen, color, (round(target[0]), round(target[1])),
+                    reach, 4,
+                )
+            fx.draw_translucent_circle(
+                screen, color, center, reach, 40 if windup else 56
+            )
+            pygame.draw.circle(screen, color, center, reach, 3)
             return
 
         if state in (self.STATE_BITE_WINDUP, self.STATE_BITE):
             radius = self._bite_impact_radius()
-            for index, target in enumerate(self.bite_targets):
-                color = self.BITE_TELEGRAPH_COLOR
-                width = 3
-                if state == self.STATE_BITE and index == self.bite_index:
-                    color = self.BITE_COLOR
-                    width = 5
-                point = (round(target.x), round(target.y))
-                pygame.draw.circle(screen, color, point, radius, width)
-                pygame.draw.circle(screen, color, point, 6, 2)
+            count = len(self.bite_targets)
+            if state == self.STATE_BITE_WINDUP:
+                for target in self.bite_targets:
+                    point = (round(target.x), round(target.y))
+                    pygame.draw.circle(
+                        screen, self.BITE_TELEGRAPH_COLOR,
+                        point, radius, 1,
+                    )
+                    pygame.draw.circle(
+                        screen,
+                        fx.brighten(self.BITE_TELEGRAPH_COLOR, 45),
+                        point,
+                        4,
+                        1,
+                    )
+                first = (
+                    self.bite_targets[0] if self.bite_targets else None
+                )
+                if first is not None:
+                    point = (round(first.x), round(first.y))
+                    pygame.draw.circle(
+                        screen, self.BITE_TELEGRAPH_COLOR,
+                        point, radius, 3,
+                    )
+                fx.draw_sequence_pips(
+                    screen,
+                    self.BITE_TELEGRAPH_COLOR,
+                    center,
+                    max(1, count),
+                    0,
+                    radius=radius + 12,
+                    spacing=8,
+                )
+            else:
+                for index, target in enumerate(self.bite_targets):
+                    point = (round(target.x), round(target.y))
+                    if index == self.bite_index:
+                        fx.draw_translucent_circle(
+                            screen, self.BITE_COLOR, point, radius, 46
+                        )
+                        pygame.draw.circle(
+                            screen, self.BITE_COLOR, point, radius, 4
+                        )
+                    elif index < len(self.bite_hit_flags) and (
+                            self.bite_hit_flags[index]):
+                        pygame.draw.circle(
+                            screen,
+                            fx.darken(self.BITE_TELEGRAPH_COLOR, 40),
+                            point,
+                            radius,
+                            1,
+                        )
+                    else:
+                        pygame.draw.circle(
+                            screen, self.BITE_TELEGRAPH_COLOR,
+                            point, radius, 1,
+                        )
+                fx.draw_sequence_pips(
+                    screen,
+                    self.BITE_TELEGRAPH_COLOR,
+                    center,
+                    max(1, count),
+                    self.bite_index,
+                    radius=radius + 12,
+                    spacing=8,
+                )
             return
 
         if state in (self.STATE_TIDE_WINDUP, self.STATE_TIDE):
@@ -3187,27 +3785,92 @@ class BakunawaBoss(Boss):
                 round(self.tide_origin.y),
             )
             if state == self.STATE_TIDE_WINDUP:
+                outer_radius = self._tide_max_radius()
+                inner_radius = self.TIDE_INNER_RADIUS
+                fx.draw_translucent_ring(
+                    screen,
+                    self.TIDE_TELEGRAPH_COLOR,
+                    origin,
+                    max(1, (outer_radius + inner_radius) // 2),
+                    max(2, outer_radius - inner_radius),
+                    20,
+                )
                 pygame.draw.circle(
                     screen,
                     self.TIDE_TELEGRAPH_COLOR,
                     origin,
-                    self._tide_max_radius(),
+                    outer_radius,
                     4,
                 )
+                fx.draw_dashed_circle(
+                    screen,
+                    fx.brighten(self.TIDE_TELEGRAPH_COLOR, 45),
+                    origin,
+                    outer_radius,
+                    2,
+                    14,
+                    10,
+                )
                 pygame.draw.circle(
                     screen,
                     self.TIDE_TELEGRAPH_COLOR,
                     origin,
-                    self.TIDE_INNER_RADIUS,
+                    inner_radius,
                     2,
                 )
+                for index in range(8):
+                    angle = index * math.pi / 4.0
+                    sample = (
+                        origin[0] + math.cos(angle) * outer_radius * 0.82,
+                        origin[1] + math.sin(angle) * outer_radius * 0.82,
+                    )
+                    fx.draw_chevron(
+                        screen,
+                        fx.brighten(self.TIDE_TELEGRAPH_COLOR, 55),
+                        sample,
+                        (-math.cos(angle), -math.sin(angle)),
+                        7,
+                        2,
+                    )
                 return
+            pass_index = self._tide_pass()
+            returning = bool(self.phase_two and pass_index == 1)
+            color = (
+                self.TIDE_RETURN_COLOR if returning else self.TIDE_COLOR
+            )
             outer = round(self.tide_radius + self.TIDE_BAND / 2.0)
             inner = max(
                 1, round(self.tide_radius - self.TIDE_BAND / 2.0)
             )
-            pygame.draw.circle(screen, self.TIDE_COLOR, origin, outer, 5)
-            pygame.draw.circle(screen, self.TIDE_COLOR, origin, inner, 5)
+            fx.draw_translucent_ring(
+                screen,
+                color,
+                origin,
+                max(1, (outer + inner) // 2),
+                max(2, outer - inner),
+                56,
+            )
+            pygame.draw.circle(screen, color, origin, outer, 5)
+            pygame.draw.circle(screen, color, origin, inner, 5)
+            for index in range(8):
+                angle = index * math.pi / 4.0
+                sample = (
+                    origin[0] + math.cos(angle) * self.tide_radius,
+                    origin[1] + math.sin(angle) * self.tide_radius,
+                )
+                heading = (
+                    (math.cos(angle), math.sin(angle))
+                    if returning
+                    else (-math.cos(angle), -math.sin(angle))
+                )
+                fx.draw_chevron(
+                    screen,
+                    fx.brighten(color, 45),
+                    sample,
+                    heading,
+                    7,
+                    2,
+                )
             return
 
         if state in (self.STATE_ECLIPSE_WINDUP, self.STATE_ECLIPSE):
@@ -3225,20 +3888,28 @@ class BakunawaBoss(Boss):
             danger_end = (
                 safe_start + 2.0 * math.pi
             )
+            windup = state == self.STATE_ECLIPSE_WINDUP
             danger_color = (
                 self.ECLIPSE_DANGER_TELEGRAPH
-                if state == self.STATE_ECLIPSE_WINDUP
+                if windup
                 else self.ECLIPSE_DANGER_COLOR
+            )
+            danger_points = self._sector_points(
+                self.eclipse_origin,
+                self.ECLIPSE_RADIUS,
+                danger_start,
+                danger_end,
+            )
+            fx.draw_translucent_polygon(
+                screen,
+                danger_color,
+                danger_points,
+                22 if windup else 56,
             )
             pygame.draw.polygon(
                 screen,
                 danger_color,
-                self._sector_points(
-                    self.eclipse_origin,
-                    self.ECLIPSE_RADIUS,
-                    danger_start,
-                    danger_end,
-                ),
+                danger_points,
                 4,
             )
             pygame.draw.polygon(
@@ -3255,6 +3926,46 @@ class BakunawaBoss(Boss):
             pygame.draw.circle(
                 screen, danger_color, origin, self.ECLIPSE_RADIUS, 2
             )
+            if windup:
+                for factor in (0.40, 0.64, 0.86):
+                    radius = self.ECLIPSE_RADIUS * factor
+                    steps = 40
+                    points = []
+                    for index in range(steps + 1):
+                        angle = danger_start + (
+                            danger_end - danger_start
+                        ) * (index / steps)
+                        points.append((
+                            round(origin[0] + math.cos(angle) * radius),
+                            round(origin[1] + math.sin(angle) * radius),
+                        ))
+                    pygame.draw.lines(
+                        screen,
+                        fx.brighten(danger_color, 50),
+                        False,
+                        points,
+                        1,
+                    )
+                for index in range(10):
+                    angle = danger_start + (
+                        (danger_end - danger_start)
+                        * ((index + 0.5) / 10.0)
+                    )
+                    inner = self.ECLIPSE_RADIUS * 0.55
+                    outer = self.ECLIPSE_RADIUS * 0.72
+                    pygame.draw.line(
+                        screen,
+                        fx.brighten(danger_color, 55),
+                        (
+                            round(origin[0] + math.cos(angle) * inner),
+                            round(origin[1] + math.sin(angle) * inner),
+                        ),
+                        (
+                            round(origin[0] + math.cos(angle) * outer),
+                            round(origin[1] + math.sin(angle) * outer),
+                        ),
+                        2,
+                    )
 
     def draw_body(self, screen):
         x, y = round(self.position.x), round(self.position.y)

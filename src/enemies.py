@@ -1,8 +1,369 @@
 import math
 
 import pygame
+import settings
 
+from src import visual_effects as fx
 from src.enemy_attacks import AttackHit
+
+
+def _cue_tikbalang(self, screen, center, reach, phase, color):
+    if phase == "recovery":
+        return
+    cx, cy = center
+    bright = fx.brighten(color, 55)
+    for dx, dy in ((-0.45, -0.35), (-0.15, 0.15), (0.15, -0.15),
+                   (0.45, 0.35)):
+        px = round(cx + dx * reach)
+        py = round(cy + dy * reach)
+        pygame.draw.circle(screen, bright, (px, py), 3, 1)
+        pygame.draw.circle(screen, bright, (px + 5, py + 4), 2, 1)
+    pygame.draw.line(
+        screen,
+        bright,
+        (round(cx), round(cy - reach * 0.92)),
+        (round(cx - reach * 0.16), round(cy - reach * 0.72)),
+        2,
+    )
+    pygame.draw.line(
+        screen,
+        bright,
+        (round(cx), round(cy - reach * 0.92)),
+        (round(cx + reach * 0.16), round(cy - reach * 0.72)),
+        2,
+    )
+
+
+def _cue_kapre(self, screen, center, reach, phase, color):
+    if phase == "recovery":
+        return
+    cx, cy = center
+    bright = fx.brighten(color, 45)
+    for index in range(3):
+        angle = -math.pi / 2.0 + (index - 1) * 0.55
+        inner = reach * 0.62
+        outer = reach * 0.95
+        end = (
+            round(cx + math.cos(angle) * outer),
+            round(cy + math.sin(angle) * outer),
+        )
+        pygame.draw.line(
+            screen,
+            bright,
+            (
+                round(cx + math.cos(angle) * inner),
+                round(cy + math.sin(angle) * inner),
+            ),
+            end,
+            2,
+        )
+        pygame.draw.circle(screen, bright, end, 3, 1)
+
+
+def _cue_engkanto(self, screen, center, reach, phase, color):
+    if phase == "recovery":
+        return
+    cx, cy = center
+    bright = fx.brighten(color, 60)
+    for index in range(6):
+        angle = index * math.pi / 3.0
+        px = round(cx + math.cos(angle) * reach * 0.80)
+        py = round(cy + math.sin(angle) * reach * 0.80)
+        pygame.draw.circle(screen, bright, (px, py), 3, 1)
+        pygame.draw.line(
+            screen,
+            bright,
+            (round(cx + math.cos(angle) * reach * 0.55),
+             round(cy + math.sin(angle) * reach * 0.55)),
+            (px, py),
+            1,
+        )
+    pygame.draw.circle(screen, bright, center, 3)
+
+
+def _cue_nuno(self, screen, center, reach, phase, color):
+    if phase == "recovery":
+        return
+    cx, cy = center
+    bright = fx.darken(color, 0)
+    bright = fx.brighten(bright, 35)
+    for index in range(8):
+        angle = index * math.pi / 4.0
+        px = round(cx + math.cos(angle) * reach * 0.86)
+        py = round(cy + math.sin(angle) * reach * 0.86)
+        pygame.draw.circle(screen, bright, (px, py), 3, 1)
+    for offset in (-0.30, 0.0, 0.30):
+        pygame.draw.line(
+            screen,
+            bright,
+            (round(cx + offset * reach), round(cy + reach * 0.45)),
+            (round(cx + offset * reach), round(cy + reach * 0.70)),
+            2,
+        )
+
+
+def _cue_sigbin(self, screen, center, reach, phase, color):
+    if phase == "recovery":
+        return
+    cx, cy = center
+    bright = fx.brighten(color, 60)
+    span = reach * 0.85
+    points = []
+    for index in range(7):
+        t = index / 6.0
+        points.append((
+            round(cx - span + span * 2 * t),
+            round(cy + (6 if index % 2 else -6)),
+        ))
+    pygame.draw.lines(screen, bright, False, points, 2)
+    for sign in (-1, 1):
+        pygame.draw.line(
+            screen,
+            bright,
+            (round(cx + sign * reach * 0.72), round(cy + reach * 0.55)),
+            (round(cx + sign * reach * 0.52), round(cy + reach * 0.80)),
+            2,
+        )
+
+
+def _cue_wakwak(self, screen, center, reach, phase, color):
+    if phase == "recovery":
+        return
+    cx, cy = center
+    bright = fx.brighten(color, 55)
+    for sign in (-1, 1):
+        left = cx - reach * 0.88 if sign < 0 else cx + reach * 0.08
+        wing = pygame.Rect(
+            round(left),
+            round(cy - reach * 0.72),
+            round(reach * 0.80),
+            round(reach * 0.72),
+        )
+        pygame.draw.arc(screen, bright, wing, 0.0, math.pi, 2)
+    pygame.draw.line(
+        screen, bright,
+        (round(cx - reach * 0.55), round(cy - reach * 0.30)),
+        (round(cx + reach * 0.55), round(cy - reach * 0.30)),
+        1,
+    )
+
+
+def _cue_tiyanak(self, screen, center, reach, phase, color):
+    if phase == "recovery":
+        return
+    cx, cy = center
+    bright = fx.brighten(color, 55)
+    for offset in (-0.35, 0.0, 0.35):
+        pygame.draw.line(
+            screen,
+            bright,
+            (round(cx + offset * reach - reach * 0.22),
+             round(cy - reach * 0.10)),
+            (round(cx + offset * reach + reach * 0.10),
+             round(cy + reach * 0.48)),
+            2,
+        )
+        pygame.draw.line(
+            screen,
+            bright,
+            (round(cx + offset * reach + reach * 0.10),
+             round(cy + reach * 0.48)),
+            (round(cx + offset * reach + reach * 0.20),
+             round(cy + reach * 0.36)),
+            2,
+        )
+
+
+def _cue_mangkukulam(self, screen, center, reach, phase, color):
+    if phase == "recovery":
+        return
+    cx, cy = center
+    bright = fx.brighten(color, 60)
+    radius = reach * 0.62
+    for start in (0.0, math.pi / 3.0):
+        points = [
+            (
+                round(cx + math.cos(start + i * 2 * math.pi / 3) * radius),
+                round(cy + math.sin(start + i * 2 * math.pi / 3) * radius),
+            )
+            for i in range(3)
+        ]
+        pygame.draw.lines(screen, bright, True, points, 1)
+    for index in range(3):
+        angle = index * 2 * math.pi / 3.0
+        pygame.draw.circle(
+            screen,
+            bright,
+            (
+                round(cx + math.cos(angle) * reach * 0.85),
+                round(cy + math.sin(angle) * reach * 0.85),
+            ),
+            2,
+        )
+
+
+def _cue_multo(self, screen, center, reach, phase, color):
+    if phase == "recovery":
+        return
+    cx, cy = center
+    bright = fx.brighten(color, 30)
+    fx.draw_dashed_circle(
+        screen, bright, center, max(2, int(reach * 0.66)), 1, 12, 12
+    )
+    for index in range(2):
+        points = []
+        base_y = cy - reach * 0.35 + index * reach * 0.45
+        for step in range(9):
+            x = cx - reach * 0.55 + step * reach * 0.1375
+            y = base_y + math.sin(step * 0.9 + index) * 4
+            points.append((round(x), round(y)))
+        pygame.draw.lines(screen, bright, False, points, 1)
+
+
+def _cue_pugot(self, screen, center, reach, phase, color):
+    if phase == "recovery":
+        return
+    cx, cy = center
+    bright = fx.brighten(color, 55)
+    points = []
+    base_y = cy + reach * 0.20
+    for index in range(7):
+        x = cx - reach * 0.55 + index * reach * 0.183
+        y = base_y - (reach * 0.38 if index % 2 else reach * 0.12)
+        points.append((round(x), round(y)))
+    points.append((round(cx + reach * 0.55), round(base_y)))
+    points.append((round(cx - reach * 0.55), round(base_y)))
+    pygame.draw.lines(screen, bright, False, points, 2)
+    pygame.draw.line(
+        screen,
+        bright,
+        (round(cx - reach * 0.35), round(cy + reach * 0.55)),
+        (round(cx + reach * 0.35), round(cy + reach * 0.55)),
+        1,
+    )
+
+
+def _cue_manananggal(self, screen, center, reach, phase, color):
+    if phase == "recovery":
+        return
+    cx, cy = center
+    bright = fx.brighten(color, 45)
+    for sign in (-1, 1):
+        wing = pygame.Rect(
+            round(cx - reach * (0.95 if sign < 0 else 0.15)),
+            round(cy - reach * 0.85),
+            round(reach * 0.80),
+            round(reach * 0.60),
+        )
+        pygame.draw.arc(screen, bright, wing, 0.0, math.pi, 2)
+    pygame.draw.polygon(
+        screen,
+        bright,
+        [
+            (round(cx - reach * 0.28), round(cy + reach * 0.30)),
+            (round(cx + reach * 0.28), round(cy + reach * 0.30)),
+            (round(cx), round(cy + reach * 0.82)),
+        ],
+        1,
+    )
+
+
+def _cue_siyokoy(self, screen, center, reach, phase, color):
+    if phase == "recovery":
+        return
+    cx, cy = center
+    bright = fx.brighten(color, 50)
+    for index in range(4):
+        angle = math.pi * (0.20 + index * 0.20)
+        px = cx + math.cos(angle) * reach * 0.82
+        py = cy + math.sin(angle) * reach * 0.82
+        pygame.draw.polygon(
+            screen,
+            bright,
+            [
+                (round(cx + (px - cx) * 0.72), round(cy + (py - cy) * 0.72)),
+                (round(px), round(py)),
+                (round(px + 5), round(py - 3)),
+            ],
+            1,
+        )
+    for offset in (-0.25, 0.30):
+        pygame.draw.circle(
+            screen,
+            bright,
+            (round(cx + offset * reach), round(cy + reach * 0.35)),
+            2,
+            1,
+        )
+
+
+def _cue_magindara(self, screen, center, reach, phase, color):
+    if phase == "recovery":
+        return
+    cx, cy = center
+    bright = fx.brighten(color, 45)
+    for index in range(3):
+        radius = int(reach * (0.50 + index * 0.13))
+        rect = pygame.Rect(
+            round(cx - radius), round(cy - radius),
+            radius * 2, radius * 2,
+        )
+        pygame.draw.arc(screen, bright, rect, 0.15 * math.pi, 0.85 * math.pi, 1)
+    pygame.draw.line(
+        screen,
+        bright,
+        (round(cx), round(cy - reach * 0.85)),
+        (round(cx), round(cy - reach * 0.55)),
+        2,
+    )
+
+
+def _cue_berberoka(self, screen, center, reach, phase, color):
+    if phase == "recovery":
+        return
+    cx, cy = center
+    bright = fx.brighten(color, 45)
+    for factor in (0.45, 0.66, 0.86):
+        fx.draw_dashed_circle(
+            screen, bright, center, max(2, int(reach * factor)),
+            1, 10, 12,
+        )
+    for offset in (-0.40, 0.0, 0.40):
+        pygame.draw.circle(
+            screen,
+            bright,
+            (round(cx + offset * reach), round(cy + reach * 0.30)),
+            2,
+        )
+
+
+def _cue_kataw(self, screen, center, reach, phase, color):
+    if phase == "recovery":
+        return
+    cx, cy = center
+    bright = fx.brighten(color, 50)
+    points = []
+    for index in range(18):
+        t = index / 17.0
+        angle = t * math.pi * 2.35
+        radius = reach * (0.20 + 0.62 * t)
+        points.append((
+            round(cx + math.cos(angle) * radius),
+            round(cy + math.sin(angle) * radius),
+        ))
+    pygame.draw.lines(screen, bright, False, points, 1)
+    for index in range(3):
+        angle = index * 2.1
+        pygame.draw.circle(
+            screen,
+            bright,
+            (
+                round(cx + math.cos(angle) * reach * 0.85),
+                round(cy + math.sin(angle) * reach * 0.85),
+            ),
+            2,
+            1,
+        )
 
 
 class Enemy:
@@ -15,6 +376,7 @@ class Enemy:
     ATTACK_RADIUS = None
     ATTACK_COOLDOWN = 0.0
     POWER_ATTACK_DAMAGE = None
+    VISUAL_STYLE = "melee"
     TELEGRAPH_COLOR = (255, 130, 130)
     ATTACK_COLOR = (255, 225, 140)
     RECOVERY_COLOR = (165, 175, 190)
@@ -239,18 +601,214 @@ class Enemy:
 
         return False
 
-    def _draw_attack_indicator(self, screen):
-        if not self.is_alive:
-            return
+    def _attack_reach(self):
+        """Exact centre-to-centre reach used by ``get_attack_hits``."""
+
         extra = max(0.0, self.attack_radius or 0.0)
-        radius = max(1, int(self.radius + extra))
-        center = (round(self.position.x), round(self.position.y))
+        return max(
+            1.0,
+            float(self.radius) + float(settings.PLAYER_RADIUS) + extra,
+        )
+
+    def _attack_visual_phase(self):
+        """Read-only phase label for drawing (never changes combat state)."""
+
+        if not self.is_alive:
+            return None
         if self.telegraph_timer > 0:
-            pygame.draw.circle(screen, self.TELEGRAPH_COLOR, center, radius, 2)
-        elif self.attack_active:
-            pygame.draw.circle(screen, self.ATTACK_COLOR, center, radius, 3)
-        elif self.attack_recovery_timer > 0:
-            pygame.draw.circle(screen, self.RECOVERY_COLOR, center, radius, 1)
+            return "windup"
+        if self.attack_active:
+            return "active"
+        if self._recovery_visual_remaining() > 0:
+            return "recovery"
+        return None
+
+    def _recovery_visual_remaining(self):
+        for attribute in ("ambush_state", "charge_state", "dive_state"):
+            if getattr(self, attribute, None) == "recover":
+                return max(0.0, float(getattr(self, "state_timer", 0.0)))
+        return max(0.0, float(self.attack_recovery_timer))
+
+    def _attack_direction(self):
+        """Return the current attack heading if one is tracked, else None."""
+
+        for state_attr, direction_attr in (
+            ("ambush_state", "ambush_direction"),
+            ("charge_state", "charge_direction"),
+            ("dive_state", "dive_direction"),
+        ):
+            if getattr(self, state_attr, None) not in (
+                    "windup", "burst", "charge", "dive"):
+                continue
+            direction = getattr(self, direction_attr, None)
+            if direction is not None and direction.length_squared() > 0:
+                return direction.normalize()
+        return None
+
+    def _attack_sweep_length(self):
+        duration = getattr(
+            self,
+            "CHARGE_DURATION",
+            getattr(
+                self,
+                "BURST_DURATION",
+                getattr(self, "DIVE_DURATION", 0.30),
+            ),
+        )
+        speed = float(getattr(self, "speed", 0.0))
+        multiplier = float(
+            getattr(self, "CHARGE_SPEED_MULTIPLIER", 1.0)
+        )
+        multiplier = max(
+            multiplier,
+            float(getattr(self, "BURST_SPEED_MULTIPLIER", 1.0)),
+            float(getattr(self, "DIVE_SPEED_MULTIPLIER", 1.0)),
+        )
+        travel = speed * multiplier * float(duration)
+        return max(self.radius, travel)
+
+    def _attack_visual_color(self, phase):
+        if phase == "windup":
+            return self.TELEGRAPH_COLOR
+        if phase == "active":
+            return self.ATTACK_COLOR
+        return self.RECOVERY_COLOR
+
+    def _draw_attack_indicator(self, screen):
+        phase = self._attack_visual_phase()
+        if phase is None:
+            return
+        center = (round(self.position.x), round(self.position.y))
+        reach = max(1, int(round(self._attack_reach())))
+        color = self._attack_visual_color(phase)
+        bright = fx.brighten(color, 55)
+
+        if phase == "windup":
+            fx.draw_translucent_circle(
+                screen, self.TELEGRAPH_COLOR, center, reach, 36
+            )
+            pygame.draw.circle(
+                screen, self.TELEGRAPH_COLOR, center, reach, 2
+            )
+            fx.draw_dashed_circle(
+                screen, bright, center, reach, 2, 14, 10
+            )
+            inner = max(3, int(reach * 0.55))
+            pygame.draw.circle(screen, bright, center, inner, 1)
+        elif phase == "active":
+            fx.draw_translucent_circle(
+                screen, self.ATTACK_COLOR, center, reach, 54
+            )
+            pygame.draw.circle(screen, self.ATTACK_COLOR, center, reach, 3)
+            fx.draw_translucent_ring(
+                screen, (255, 255, 255), center,
+                max(1, reach - 3), 1, 150,
+            )
+        else:
+            fx.draw_dashed_circle(
+                screen, self.RECOVERY_COLOR, center, reach, 1, 10, 14
+            )
+
+        direction = self._attack_direction()
+        if direction is not None and phase in ("windup", "active"):
+            self._draw_sweep_cue(
+                screen, center, reach, phase, color, direction
+            )
+
+        self._draw_archetype_cue(screen, center, reach, phase, color)
+
+    def _draw_sweep_cue(self, screen, center, reach, phase, color,
+                        direction):
+        length = self._attack_sweep_length()
+        start = (float(center[0]), float(center[1]))
+        end = (
+            start[0] + direction.x * length,
+            start[1] + direction.y * length,
+        )
+        if phase == "windup":
+            points = fx.lane_polygon(start, end, reach)
+            fx.draw_translucent_polygon(
+                screen, self.TELEGRAPH_COLOR, points, 24
+            )
+            fx.draw_translucent_circle(
+                screen, self.TELEGRAPH_COLOR, end, reach, 24
+            )
+            fx.draw_warning_lane(
+                screen, self.TELEGRAPH_COLOR, start, end, reach,
+                2, 24, 9,
+            )
+            pygame.draw.circle(
+                screen,
+                fx.brighten(self.TELEGRAPH_COLOR, 30),
+                (round(end[0]), round(end[1])),
+                reach,
+                1,
+            )
+            position = reach + 26
+            while position < length:
+                sample = (
+                    start[0] + direction.x * position,
+                    start[1] + direction.y * position,
+                )
+                fx.draw_chevron(
+                    screen,
+                    fx.brighten(self.TELEGRAPH_COLOR, 60),
+                    sample,
+                    (direction.x, direction.y),
+                    size=7,
+                    width=2,
+                )
+                position += 52
+        else:
+            trail = min(length, reach * 2.0)
+            end = (
+                start[0] + direction.x * trail,
+                start[1] + direction.y * trail,
+            )
+            fx.draw_translucent_polygon(
+                screen,
+                self.ATTACK_COLOR,
+                fx.lane_polygon(start, end, max(2, reach // 3)),
+                34,
+            )
+            for index in range(3):
+                sample = (
+                    start[0] + direction.x * (index + 1) * reach * 0.55,
+                    start[1] + direction.y * (index + 1) * reach * 0.55,
+                )
+                fx.draw_chevron(
+                    screen,
+                    fx.brighten(self.ATTACK_COLOR, 40),
+                    sample,
+                    (direction.x, direction.y),
+                    size=6,
+                    width=2,
+                )
+
+    def _draw_archetype_cue(self, screen, center, reach, phase, color):
+        """Archetype-specific flourish; subclasses override as needed."""
+
+        if phase == "recovery":
+            return
+        cx, cy = center
+        bright = fx.brighten(color, 55)
+        for index in range(4):
+            angle = math.pi / 4.0 + index * math.pi / 2.0
+            inner = reach * 0.72
+            outer = reach * 0.94
+            pygame.draw.line(
+                screen,
+                bright,
+                (
+                    round(cx + math.cos(angle) * inner),
+                    round(cy + math.sin(angle) * inner),
+                ),
+                (
+                    round(cx + math.cos(angle) * outer),
+                    round(cy + math.sin(angle) * outer),
+                ),
+                2,
+            )
 
     def draw(self, screen):
         center = (round(self.position.x), round(self.position.y))
@@ -918,6 +1476,8 @@ class Tikbalang(Enemy):
     MANE_COLOR = (45, 35, 30)
     MUZZLE_COLOR = (195, 155, 105)
     EYE_COLOR = (255, 220, 120)
+    VISUAL_STYLE = "tikbalang"
+    _draw_archetype_cue = _cue_tikbalang
 
     def update(self, dt, maze=None, player=None):
         if not self.is_alive:
@@ -1012,6 +1572,8 @@ class Kapre(PatrolEnemy):
     BARK_COLOR = (45, 65, 50)
     LEAF_COLOR = (95, 145, 90)
     EYE_COLOR = (255, 120, 80)
+    VISUAL_STYLE = "kapre"
+    _draw_archetype_cue = _cue_kapre
 
     def draw(self, screen):
         x, y = round(self.position.x), round(self.position.y)
@@ -1057,6 +1619,8 @@ class Engkanto(ChaserEnemy):
     DETECTION_RADIUS = 180
     COLOR = (95, 190, 175)
     OUTLINE_COLOR = (35, 75, 70)
+    VISUAL_STYLE = "engkanto"
+    _draw_archetype_cue = _cue_engkanto
 
 
 class NunoSaPunso(AmbushEnemy):
@@ -1069,6 +1633,8 @@ class NunoSaPunso(AmbushEnemy):
     RECOVERY_DURATION = 0.45
     COLOR = (120, 95, 65)
     OUTLINE_COLOR = (55, 40, 25)
+    VISUAL_STYLE = "nuno"
+    _draw_archetype_cue = _cue_nuno
 
 
 class Sigbin(ChargerEnemy):
@@ -1083,6 +1649,8 @@ class Sigbin(ChargerEnemy):
     ZIGZAG_FREQUENCY = 14.0
     COLOR = (120, 80, 130)
     OUTLINE_COLOR = (45, 25, 55)
+    VISUAL_STYLE = "sigbin"
+    _draw_archetype_cue = _cue_sigbin
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -1106,6 +1674,8 @@ class Wakwak(HoverEnemy):
     DETECTION_RADIUS = 240
     COLOR = (95, 100, 140)
     OUTLINE_COLOR = (35, 35, 60)
+    VISUAL_STYLE = "wakwak"
+    _draw_archetype_cue = _cue_wakwak
 
 
 class Tiyanak(AmbushEnemy):
@@ -1118,6 +1688,8 @@ class Tiyanak(AmbushEnemy):
     RECOVERY_DURATION = 0.50
     COLOR = (185, 105, 105)
     OUTLINE_COLOR = (70, 30, 35)
+    VISUAL_STYLE = "tiyanak"
+    _draw_archetype_cue = _cue_tiyanak
 
 
 class Mangkukulam(KitingEnemy):
@@ -1131,6 +1703,8 @@ class Mangkukulam(KitingEnemy):
     ATTACK_DURATION = 0.25
     COLOR = (130, 70, 155)
     OUTLINE_COLOR = (45, 25, 60)
+    VISUAL_STYLE = "mangkukulam"
+    _draw_archetype_cue = _cue_mangkukulam
 
 
 class Multo(AreaAttackEnemy):
@@ -1146,6 +1720,8 @@ class Multo(AreaAttackEnemy):
     DRIFT_FREQUENCY = 2.2
     COLOR = (175, 210, 225)
     OUTLINE_COLOR = (75, 105, 125)
+    VISUAL_STYLE = "multo"
+    _draw_archetype_cue = _cue_multo
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -1191,6 +1767,8 @@ class Pugot(ChargerEnemy):
     RECOVERY_DURATION = 0.70
     COLOR = (150, 45, 45)
     OUTLINE_COLOR = (60, 20, 20)
+    VISUAL_STYLE = "pugot"
+    _draw_archetype_cue = _cue_pugot
 
 
 class Manananggal(DivingHoverEnemy):
@@ -1206,6 +1784,8 @@ class Manananggal(DivingHoverEnemy):
     RECOVERY_DURATION = 0.65
     COLOR = (190, 120, 170)
     OUTLINE_COLOR = (75, 40, 70)
+    VISUAL_STYLE = "manananggal"
+    _draw_archetype_cue = _cue_manananggal
 
 
 class Siyokoy(ChargerEnemy):
@@ -1222,6 +1802,8 @@ class Siyokoy(ChargerEnemy):
     SURGE_FREQUENCY = 10.0
     COLOR = (70, 145, 170)
     OUTLINE_COLOR = (25, 60, 75)
+    VISUAL_STYLE = "siyokoy"
+    _draw_archetype_cue = _cue_siyokoy
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -1243,6 +1825,8 @@ class Magindara(OrbitEnemy):
     DETECTION_RADIUS = 320
     COLOR = (90, 180, 150)
     OUTLINE_COLOR = (30, 75, 65)
+    VISUAL_STYLE = "magindara"
+    _draw_archetype_cue = _cue_magindara
 
 
 class Berberoka(AreaAttackEnemy):
@@ -1258,6 +1842,8 @@ class Berberoka(AreaAttackEnemy):
     POWER_ATTACK_DAMAGE = 2
     COLOR = (110, 125, 80)
     OUTLINE_COLOR = (45, 55, 30)
+    VISUAL_STYLE = "berberoka"
+    _draw_archetype_cue = _cue_berberoka
 
     def _move_behavior(self, dt, maze, player):
         ChaserEnemy._move_behavior(self, dt, maze, player)
@@ -1276,3 +1862,5 @@ class Kataw(ChargerEnemy):
     POWER_ATTACK_DAMAGE = 2
     COLOR = (155, 105, 70)
     OUTLINE_COLOR = (60, 40, 25)
+    VISUAL_STYLE = "kataw"
+    _draw_archetype_cue = _cue_kataw
