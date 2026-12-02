@@ -1,5 +1,7 @@
 import pygame
 import settings
+from src import visual_effects as fx
+from src import attack_visuals
 from src.boss import (
     BakunawaBoss,
     BatibatBoss,
@@ -50,6 +52,7 @@ class Game:
     RESTART_KEY = pygame.K_r
     CONTINUE_KEY = pygame.K_RETURN
     ATTACK_KEY = pygame.K_j
+    RANGE_TOGGLE_KEY = pygame.K_v
     MOON_BLAST_COOLDOWN = 0.25
     NEXT_PHASE_KEY = pygame.K_q
     LUNAR_SHIFT_KEY = pygame.K_SPACE
@@ -104,6 +107,9 @@ class Game:
         self.run_state = RunState()
         self.weapon_selection_active = False
         self.weapon_selection_index = 0
+        self.damage_bursts = []
+        self.attack_visual = None
+        self.range_indicator_visible = False
         self._load_level()
 
     def _start_tile(self):
@@ -181,6 +187,8 @@ class Game:
         if config is None:
             config = self.level_manager.current
         self.current_level = config
+        self.damage_bursts = []
+        self.attack_visual = None
 
         self.maze = Maze(
             rows=config.rows,
@@ -542,6 +550,20 @@ class Game:
     def selected_weapon(self):
         return self.run_state.selected_weapon
 
+    def toggle_range_indicator(self):
+        """Toggle the visual-only weapon range overlay."""
+
+        if self.selected_weapon is None:
+            return False
+        self.range_indicator_visible = not self.range_indicator_visible
+        return self.range_indicator_visible
+
+    def set_range_indicator_visible(self, visible):
+        """Set range visibility for keyboard or future touchscreen input."""
+
+        self.range_indicator_visible = bool(visible)
+        return self.range_indicator_visible
+
     def show_weapon_selection(self):
         """Open the pre-run weapon selection screen."""
 
@@ -668,8 +690,18 @@ class Game:
             return False
         applied = self.player.take_damage(amount)
         if applied:
+            self.damage_bursts.append(
+                fx.DamageBurst(self.player.position, self.player.radius)
+            )
             self._check_game_over()
         return applied
+
+    def _update_damage_bursts(self, dt):
+        for burst in self.damage_bursts:
+            burst.update(dt)
+        self.damage_bursts = [
+            burst for burst in self.damage_bursts if burst.active
+        ]
 
     def _check_game_over(self):
         if self.player.health <= 0 and not self.game_over:
@@ -699,6 +731,13 @@ class Game:
 
         return self._resolve_enemy_attack_hits()
 
+    def _update_attack_visual(self, dt):
+        if self.attack_visual is None:
+            return
+        self.attack_visual.update(dt)
+        if not self.attack_visual.active:
+            self.attack_visual = None
+
     def _perform_basic_attack(self):
         """Execute the selected weapon's basic attack for the J key."""
 
@@ -722,6 +761,9 @@ class Game:
 
         self.projectiles.extend(result.projectiles)
         self.attack_cooldown = max(0.0, float(result.cooldown))
+        self.attack_visual = attack_visuals.create_attack_visual(
+            result, self.player, weapon
+        )
         return True
 
     def _fire_moon_blast(self):
@@ -828,6 +870,14 @@ class Game:
 
         self.screen.fill((30, 30, 30))
         self.maze.draw(self.screen)
+        if self.range_indicator_visible and not self._gameplay_blocked():
+            attack_visuals.draw_range_indicator(
+                self.screen,
+                self.player,
+                self.selected_weapon,
+                self._combatants(),
+                self.maze,
+            )
         for shard in self.shards:
             shard.draw(self.screen)
         for shard in self.heart_shards:
@@ -842,7 +892,21 @@ class Game:
                 projectile.draw(self.screen)
         if self.exit_gate.unlocked:
             self.exit_gate.draw(self.screen)
+        if self.selected_weapon is not None:
+            attack_visuals.draw_held_weapon(
+                self.screen,
+                self.player.position,
+                self.player.radius,
+                self.selected_weapon,
+                self.player.last_direction,
+            )
         self.player.draw(self.screen)
+        if self.attack_visual is not None:
+            self.attack_visual.draw(
+                self.screen, self.player.position, self.player.radius
+            )
+        for burst in self.damage_bursts:
+            burst.draw(self.screen)
 
         message = self.message if self.message_timer > 0 else None
         self.hud.draw(
@@ -867,6 +931,11 @@ class Game:
             self.active_lunar_phase,
             self.lunar_timer,
             self.lunar_cooldown,
+        )
+        self.hud.draw_range_status(
+            self.screen,
+            self.range_indicator_visible,
+            self.selected_weapon,
         )
         if self.boss is not None and self.boss.is_engaged:
             self.hud.draw_boss_bar(
@@ -936,6 +1005,9 @@ class Game:
                       and not self._gameplay_blocked()):
                     self._activate_lunar_shift()
                 elif (event.type == pygame.KEYDOWN
+                      and event.key == self.RANGE_TOGGLE_KEY):
+                    self.toggle_range_indicator()
+                elif (event.type == pygame.KEYDOWN
                       and event.key == self.ATTACK_KEY
                       and not self._gameplay_blocked()):
                     self._perform_basic_attack()
@@ -952,6 +1024,8 @@ class Game:
                 self._update_combatants(dt, detection_target)
                 self._update_projectiles(dt)
                 self._resolve_enemy_attack_hits()
+                self._update_damage_bursts(dt)
+                self._update_attack_visual(dt)
 
                 if not self._gameplay_blocked():
                     self._update_shards()

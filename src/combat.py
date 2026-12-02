@@ -33,6 +33,51 @@ class BasicAttackResult:
     projectiles: Tuple[object, ...] = ()
 
 
+@dataclass(frozen=True)
+class AttackGeometry:
+    """Read-only geometry values used by combat and range rendering."""
+
+    attack_type: str = ""
+    reach: float = 0.0
+    arc_degrees: float = 0.0
+    range: float = 0.0
+
+
+def attack_geometry(weapon: Optional[WeaponDefinition]) -> AttackGeometry:
+    """Return the exact basic-attack geometry configured for a weapon."""
+
+    if weapon is None:
+        return AttackGeometry()
+
+    if weapon.attack_type == ATTACK_TYPE_MELEE:
+        try:
+            reach = float(weapon.stats.get("reach", 0.0))
+        except (TypeError, ValueError):
+            reach = 0.0
+        try:
+            arc_degrees = float(weapon.stats.get("front_arc_degrees", 0.0))
+        except (TypeError, ValueError):
+            arc_degrees = 0.0
+        arc_degrees = max(0.0, min(360.0, arc_degrees))
+        return AttackGeometry(
+            attack_type=ATTACK_TYPE_MELEE,
+            reach=reach,
+            arc_degrees=arc_degrees,
+        )
+
+    if weapon.attack_type == ATTACK_TYPE_RANGED:
+        try:
+            attack_range = float(weapon.stats.get("range", 520.0))
+        except (TypeError, ValueError):
+            attack_range = 520.0
+        return AttackGeometry(
+            attack_type=ATTACK_TYPE_RANGED,
+            range=max(1.0, attack_range),
+        )
+
+    return AttackGeometry(attack_type=weapon.attack_type)
+
+
 def _vector(value):
     """Return a Vector2 copy for Vector2-compatible values."""
 
@@ -133,16 +178,9 @@ def melee_targets(player, targets: Iterable[object], weapon: WeaponDefinition,
         facing = pygame.Vector2(1, 0)
     facing = facing.normalize()
 
-    try:
-        reach = float(weapon.stats.get("reach", 0.0))
-    except (TypeError, ValueError):
-        reach = 0.0
-    try:
-        arc_degrees = float(weapon.stats.get("front_arc_degrees", 0.0))
-    except (TypeError, ValueError):
-        arc_degrees = 0.0
-
-    cutoff = math.cos(math.radians(max(0.0, min(360.0, arc_degrees)) / 2.0))
+    geometry = attack_geometry(weapon)
+    reach = geometry.reach
+    cutoff = math.cos(math.radians(geometry.arc_degrees / 2.0))
     player_position = _vector(player.position)
     found = []
     seen_ids = set()
@@ -241,7 +279,7 @@ def perform_ranged_attack(player, targets: Iterable[object],
     speed = max(1.0, speed)
 
     try:
-        max_range = float(stats.get("range", 520.0))
+        max_range = attack_geometry(weapon).range
     except (TypeError, ValueError):
         max_range = 520.0
     max_range = max(1.0, max_range)
